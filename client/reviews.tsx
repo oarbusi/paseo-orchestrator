@@ -192,14 +192,21 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         const v = verdict(item, theme);
         const merged = item.prState === "MERGED";
         const closed = item.prState === "CLOSED";
+        const approved = !merged && !closed && item.myAction === "APPROVED";
         return (
           <View
             key={item.key}
             style={{
               backgroundColor: theme.colors.surface1,
               borderWidth: 1,
-              borderColor: merged ? MERGED_PURPLE : !item.seen && !closed ? theme.colors.accent : theme.colors.border,
-              borderLeftWidth: merged ? 4 : 1,
+              borderColor: merged
+                ? MERGED_PURPLE
+                : approved
+                  ? theme.colors.statusSuccess
+                  : !item.seen && !closed
+                    ? theme.colors.accent
+                    : theme.colors.border,
+              borderLeftWidth: merged || approved ? 4 : 1,
               opacity: closed ? 0.7 : 1,
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
@@ -214,11 +221,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
                 <Text style={muted}>
                   by @{item.author} · {item.reviewCount > 1 ? `re-reviewed (${item.reviewCount})` : "reviewed"} {timeAgo(item.at)}
-                  {item.myAction ? ` · ${MY_ACTION_LABEL[item.myAction]}` : ""}
+                  {item.myAction && !approved ? ` · ${MY_ACTION_LABEL[item.myAction]}` : ""}
                 </Text>
               </View>
               <View style={{ gap: 4, alignItems: "flex-end" }}>
                 {merged ? <Chip label="Merged" color={MERGED_PURPLE} theme={theme} /> : null}
+                {approved ? <Chip label="You approved" color={theme.colors.statusSuccess} theme={theme} /> : null}
                 {closed ? <Chip label="Closed" color={theme.colors.foregroundMuted} theme={theme} /> : null}
                 <Chip label={v.label} color={v.color} theme={theme} />
               </View>
