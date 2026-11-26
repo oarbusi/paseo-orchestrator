@@ -165,7 +165,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
     if (filter === "new") return { items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN"), olderCount: 0 };
     if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN"), olderCount: 0 };
     // All: hidden cards and PRs closed more than N days ago stay out unless "Show older" is on.
-    const cutoff = Date.now() - (data?.allTabClosedDays ?? 14) * 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - (data?.allTabClosedDays ?? 5) * 24 * 60 * 60 * 1000;
     const isOld = (i: ReviewItem) => i.prState !== "OPEN" && !!i.closedAt && new Date(i.closedAt).getTime() < cutoff;
     const tucked = all.filter((i) => i.hidden || isOld(i));
     return { items: showOlder ? all : all.filter((i) => !tucked.includes(i)), olderCount: tucked.length };

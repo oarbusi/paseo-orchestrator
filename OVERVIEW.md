@@ -6,7 +6,7 @@ PR babysitting: implementers fix failing CI, answer unaddressed review comments 
 
 Review requests: every 30 minutes the plugin runs `gh search prs --review-requested=@me`, skips drafts and bot/service-account authors, and starts a Reviewer agent for each new PR, in a worktree if the repo is a local Paseo project. When the author pushes and you are still requested, the reviewer re-reviews only the new commits. When the PR is merged or closed, the reviewer and its worktree are archived. Findings stay local until you press "Draft on GitHub", which creates a pending review (visible only to you) with inline comments for you to edit and submit.
 
-PR reviews screen (sidebar): new, open and all reviews with the suggested action, summary, your own GitHub verdict, and how often the reviewer agreed with you. Merged/closed reviews leave the All tab after 14 days ("Show older and hidden" brings them back); "Hide" and "Clear closed" tidy it by hand. Reviews closed more than 60 days ago are deleted from state, with agreement stats kept as running totals. Finished PRs are never re-fetched from GitHub.
+PR reviews screen (sidebar): new, open and all reviews with the suggested action, summary, your own GitHub verdict, and how often the reviewer agreed with you. Merged/closed reviews leave the All tab after 5 days ("Show older and hidden" brings them back); "Hide" and "Clear closed" tidy it by hand. Reviews closed more than 14 days ago are deleted from state, with agreement stats kept as running totals. Finished PRs are never re-fetched from GitHub.
 
 Worktrees: untracked symlinks in the main checkout's `.claude/` (such as `skills -> ../.agents/skills`) are recreated in every new worktree so agents get the repo's skills.
 
