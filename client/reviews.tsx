@@ -1,7 +1,7 @@
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
-import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import { SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -35,6 +35,8 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
       return { label: "Agent missing", color: theme.colors.foregroundMuted };
     case "not-in-paseo":
       return { label: "Repo not in Paseo", color: theme.colors.statusWarning };
+    case "awaiting-input":
+      return { label: "Needs your input", color: theme.colors.statusWarning };
   }
   switch (item.suggestedAction) {
     case "APPROVE":
@@ -105,7 +107,7 @@ function statusChips(
     : null;
   if (item.prState === "MERGED") return [{ label: "Merged", color: MERGED_PURPLE }, ...(mine ? [mine] : [])];
   if (item.prState === "CLOSED") return [{ label: "Closed", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
-  const inProgress = ["reviewing", "needs-attention", "not-in-paseo"].includes(item.reviewState);
+  const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState);
   if (inProgress) return [suggestion];
   return [mine ?? suggestion];
 }
@@ -133,11 +135,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   const draftCall = useRpc(draftReviewRpc);
   const startPendingCall = useRpc(startPendingReviewRpc);
   const [startingKey, setStartingKey] = useState<string | null>(null);
+  const [notes, setNotes] = useState<Record<string, string>>({});
 
-  async function startPending(item: ReviewItem, mode: "add-repo" | "diff-only") {
+  async function startPending(item: ReviewItem, mode: "add-repo" | "diff-only" | "start") {
     setStartingKey(item.key);
     try {
-      const result = await startPendingCall({ key: item.key, mode });
+      const result = await startPendingCall({ key: item.key, mode, notes: notes[item.key] });
       toast.show(result.message, { variant: result.started ? "success" : "warning" });
     } catch (error) {
       toast.error((error as Error).message);
@@ -277,6 +280,31 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               </View>
             </View>
             {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
+            {item.reviewState === "awaiting-input" ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>
+                  Bot PR where you are requested personally. Add anything the reviewer should know, then start the review.
+                </Text>
+                <TextInput
+                  value={notes[item.key] ?? ""}
+                  onChangeText={(text) => setNotes((n) => ({ ...n, [item.key]: text }))}
+                  placeholder="What should the reviewer focus on or know? (optional)"
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  multiline
+                  style={{
+                    minHeight: 64,
+                    color: theme.colors.foreground,
+                    backgroundColor: theme.colors.surface0,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    textAlignVertical: "top",
+                  }}
+                />
+              </View>
+            ) : null}
             {item.reviewState === "not-in-paseo" ? (
               <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>
                 {item.repo} is not a Paseo project, so no reviewer was started.{" "}
@@ -294,7 +322,14 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               </Text>
             ) : null}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {item.reviewState === "not-in-paseo" ? (
+              {item.reviewState === "awaiting-input" ? (
+                <Button
+                  theme={theme}
+                  primary
+                  label={startingKey === item.key ? "Starting…" : "Start review"}
+                  onPress={() => void startPending(item, "start")}
+                />
+              ) : item.reviewState === "not-in-paseo" ? (
                 <>
                   <Button
                     theme={theme}

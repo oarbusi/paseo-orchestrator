@@ -32,9 +32,9 @@ export default function contribute(server: PluginServerContext) {
     return adoptPr(paseo, url);
   });
   server.handle(babysitCandidatesRpc, (_input, { paseo }) => babysitCandidates(paseo));
-  server.handle(startPendingReviewRpc, ({ key, mode }, { paseo }) => {
+  server.handle(startPendingReviewRpc, ({ key, mode, notes }, { paseo }) => {
     setPaseo(paseo);
-    return startPendingReview(paseo, key, mode);
+    return startPendingReview(paseo, key, mode, notes);
   });
   server.handle(draftReviewRpc, ({ key }, { paseo }) => {
     setPaseo(paseo);

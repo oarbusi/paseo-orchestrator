@@ -88,7 +88,7 @@ function toRequested(pr: SearchResult): RequestedPr {
 export async function startRequestedReview(
   paseo: PaseoApi,
   pr: RequestedPr,
-  options: { diffOnly?: boolean } = {},
+  options: { diffOnly?: boolean; notes?: string } = {},
 ): Promise<void> {
   const repo = pr.repo;
   const view = JSON.parse(await run("gh", ["pr", "view", pr.url, "--json", "body,headRefOid"])) as {
@@ -108,6 +108,7 @@ export async function startRequestedReview(
       diff: truncated ? "" : diff,
       truncated,
       localCheckout,
+      notes: options.notes,
     }),
     options,
   );
@@ -121,6 +122,7 @@ export async function startRequestedReview(
       author: pr.author,
       url: pr.url,
       reviewCount: 1,
+      ...(options.notes?.trim() ? { userNotes: options.notes.trim() } : {}),
     };
   });
   console.log(`[poller] started reviewer ${agentId} for ${repo}#${pr.number}`);
@@ -208,22 +210,47 @@ async function recordNotInPaseo(pr: SearchResult): Promise<void> {
   console.log(`[poller] ${key} waiting: ${repo} is not a Paseo project`);
 }
 
-/** Starts the review for a PR that was waiting because its repo was not in Paseo. */
+/** Bot PR where the user is requested personally: wait for the user's context before reviewing. */
+async function recordAwaitingInput(pr: SearchResult): Promise<void> {
+  const key = `${pr.repository.nameWithOwner}#${pr.number}`;
+  await updateState((state) => {
+    state.reviewed[key] = {
+      headSha: null,
+      agentId: "",
+      pending: "awaiting-input",
+      at: new Date().toISOString(),
+      title: pr.title,
+      author: pr.author.login,
+      url: pr.url,
+      reviewCount: 0,
+    };
+  });
+  await notify("Bot PR needs your input", `${key}: ${pr.title}. Add context on the PR reviews page to start the review.`, `awaiting:${key}`);
+  console.log(`[poller] ${key} waiting for your input (bot PR, requested personally)`);
+}
+
+/**
+ * Starts a waiting review. "add-repo"/"diff-only" resolve a repo that is not in Paseo; "start" begins
+ * an awaiting-input review (diff-only when the repo can't get a worktree). `notes` go into the prompt.
+ */
 export async function startPendingReview(
   paseo: PaseoApi,
   key: string,
-  mode: "add-repo" | "diff-only",
+  mode: "add-repo" | "diff-only" | "start",
+  notes?: string,
 ): Promise<{ started: boolean; message: string }> {
   const entry = (await loadState()).reviewed[key];
   if (!entry?.pending) return { started: false, message: "This review is not waiting." };
   const [repo, num] = key.split("#");
   if (mode === "add-repo") await addRepoToPaseo(paseo, repo);
+  const diffOnly = mode === "diff-only" || (mode === "start" && !(await worktreeRepoRoot(paseo, repo)));
   await startRequestedReview(
     paseo,
     { repo, number: Number(num), title: entry.title ?? key, url: entry.url ?? `https://github.com/${repo}/pull/${num}`, author: entry.author ?? "unknown" },
-    { diffOnly: mode === "diff-only" },
+    { diffOnly, notes },
   );
-  return { started: true, message: mode === "add-repo" ? `Added ${repo} to Paseo and started the review.` : "Started a diff-only review." };
+  if (mode === "add-repo") return { started: true, message: `Added ${repo} to Paseo and started the review.` };
+  return { started: true, message: diffOnly ? "Started a diff-only review." : "Started the review in a worktree." };
 }
 
 /** Archive the reviewer and its plugin-created worktree once the PR is merged or closed. */
@@ -289,6 +316,27 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
       }
     }
 
+    // Bot PRs are skipped above, but one where the user is requested personally waits for their input.
+    let awaiting = 0;
+    try {
+      const direct = JSON.parse(
+        await run("gh", [
+          "search", "prs", "--state=open",
+          "--json", "number,title,url,isDraft,author,repository",
+          "--limit", "50",
+          "--", "user-review-requested:@me",
+        ]),
+      ) as SearchResult[];
+      for (const pr of direct) {
+        const key = `${pr.repository.nameWithOwner}#${pr.number}`;
+        if (pr.isDraft || !isBotAuthor(pr.author.login, pr.author.type) || state.reviewed[key]) continue;
+        await recordAwaitingInput(pr);
+        awaiting += 1;
+      }
+    } catch (error) {
+      console.error("[poller] direct requests:", error);
+    }
+
     // Still requested and new commits since the last review → re-review.
     for (const pr of human) {
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
@@ -318,7 +366,7 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
     const pruned = await pruneClosed(PRUNE_CLOSED_DAYS);
     if (pruned) console.log(`[poller] pruned ${pruned} entries closed more than ${PRUNE_CLOSED_DAYS} days ago`);
 
-    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting (repo not in Paseo).`;
+    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting (repo not in Paseo), ${awaiting} bot PR(s) awaiting your input.`;
     console.log(`[poller] ${message}`);
     return { started: started + rereviewed, message };
   } catch (error) {
