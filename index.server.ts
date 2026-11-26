@@ -3,8 +3,8 @@ import { pollOnce, startPendingReview, startPoller } from "./server/poller";
 import { registerReviewLoop, reviewNow } from "./server/review-loop";
 import { setPaseo } from "./server/runtime";
 import { installScripts } from "./server/scripts";
-import { listReviews, markSeen } from "./server/reviews";
-import { babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { listReviews, markSeen, setHidden } from "./server/reviews";
+import { hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 import { startDraft } from "./server/drafts";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
@@ -24,6 +24,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(listReviewsRpc, (_input, { paseo }) => listReviews(paseo));
   server.handle(markSeenRpc, ({ keys, seen }) => markSeen(keys, seen));
+  server.handle(hideReviewsRpc, ({ keys, hidden }) => setHidden(keys, hidden));
   server.handle(babysitStartRpc, ({ url }, { paseo }) => {
     setPaseo(paseo);
     return adoptPr(paseo, url);

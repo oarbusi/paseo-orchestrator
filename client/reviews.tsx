@@ -5,7 +5,7 @@ import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
+import { draftReviewRpc, hideReviewsRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
 
 const QUERY_KEY = ["orchestrator", "reviews"];
 /** GitHub's merged-PR purple; readable on both light and dark surfaces. */
@@ -153,13 +153,24 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
     mutationFn: (input: { keys: string[]; seen: boolean }) => markSeenCall(input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
+  const hideCall = useRpc(hideReviewsRpc);
+  const hide = useMutation({
+    mutationFn: (input: { keys: string[]; hidden: boolean }) => hideCall(input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+  const [showOlder, setShowOlder] = useState(false);
 
-  const items = useMemo(() => {
+  const { items, olderCount } = useMemo(() => {
     const all = data?.items ?? [];
-    if (filter === "new") return all.filter((i) => !i.seen && i.prState === "OPEN");
-    if (filter === "open") return all.filter((i) => i.prState === "OPEN");
-    return all;
-  }, [data, filter]);
+    if (filter === "new") return { items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN"), olderCount: 0 };
+    if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN"), olderCount: 0 };
+    // All: hidden cards and PRs closed more than N days ago stay out unless "Show older" is on.
+    const cutoff = Date.now() - (data?.allTabClosedDays ?? 14) * 24 * 60 * 60 * 1000;
+    const isOld = (i: ReviewItem) => i.prState !== "OPEN" && !!i.closedAt && new Date(i.closedAt).getTime() < cutoff;
+    const tucked = all.filter((i) => i.hidden || isOld(i));
+    return { items: showOlder ? all : all.filter((i) => !tucked.includes(i)), olderCount: tucked.length };
+  }, [data, filter, showOlder]);
+  const closedVisible = items.filter((i) => (i.prState === "MERGED" || i.prState === "CLOSED") && !i.hidden);
 
   const pad = layout.compact ? 16 : 24;
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
@@ -198,6 +209,13 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         <View style={{ flexDirection: "row", gap: 6 }}>
           {filter === "new" && items.length > 0 ? (
             <Button theme={theme} label="Mark all seen" onPress={() => markSeen.mutate({ keys: items.map((i) => i.key), seen: true })} />
+          ) : null}
+          {filter === "all" && closedVisible.length > 0 ? (
+            <Button
+              theme={theme}
+              label={`Clear closed (${closedVisible.length})`}
+              onPress={() => hide.mutate({ keys: closedVisible.map((i) => i.key), hidden: true })}
+            />
           ) : null}
           <Button theme={theme} label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
           <Button theme={theme} label="Check GitHub now" onPress={() => void checkNow()} />
@@ -302,10 +320,24 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 label={item.seen ? "Mark unseen" : "Mark seen"}
                 onPress={() => markSeen.mutate({ keys: [item.key], seen: !item.seen })}
               />
+              <Button
+                theme={theme}
+                label={item.hidden ? "Unhide" : "Hide"}
+                onPress={() => hide.mutate({ keys: [item.key], hidden: !item.hidden })}
+              />
             </View>
           </View>
         );
       })}
+      {filter === "all" && olderCount > 0 ? (
+        <View style={{ alignItems: "center" }}>
+          <Button
+            theme={theme}
+            label={showOlder ? "Hide older and hidden" : `Show older and hidden (${olderCount})`}
+            onPress={() => setShowOlder((v) => !v)}
+          />
+        </View>
+      ) : null}
     </ScrollView>
   );
 }

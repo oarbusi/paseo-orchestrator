@@ -1,6 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { ReviewItem, listReviewsRpc } from "../shared/contracts";
+import { ALL_TAB_CLOSED_DAYS } from "./config";
 import { run } from "./exec";
 import { myLatestReview, viewerLogin } from "./github";
 import { setPaseo } from "./runtime";
@@ -16,6 +17,18 @@ const prCache = new Map<
 let viewer: string | null = null;
 
 async function prInfo(key: string, entry: ReviewedEntry) {
+  // Finished PRs can't change: use what was saved at cleanup instead of asking GitHub.
+  if (entry.cleanedAt && entry.finalPrState) {
+    const [repo, number] = key.split("#");
+    return {
+      at: Date.now(),
+      state: entry.finalPrState as ReviewItem["prState"],
+      title: entry.title ?? key,
+      author: entry.author ?? "unknown",
+      url: entry.url ?? `https://github.com/${repo}/pull/${number}`,
+      mine: entry.myAction ?? null,
+    };
+  }
   const cached = prCache.get(key);
   if (cached && Date.now() - cached.at < PR_STATE_TTL_MS) return cached;
   const [repo, number] = key.split("#");
@@ -98,6 +111,11 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         Object.assign(entry, { title: info.title, author: info.author, url: info.url });
         update(key, { title: info.title, author: info.author, url: info.url });
       }
+      // Backfill the final state for entries cleaned up before it was saved.
+      if (entry.cleanedAt && !entry.finalPrState && (info.state === "MERGED" || info.state === "CLOSED")) {
+        entry.finalPrState = info.state;
+        update(key, { finalPrState: info.state });
+      }
       if (info.mine && info.mine !== entry.myAction && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(info.mine)) {
         entry.myAction = info.mine as ReviewedEntry["myAction"];
         update(key, { myAction: entry.myAction });
@@ -156,6 +174,8 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         seen: Boolean(entry.seenAt) || reviewState === "archived",
         reviewCount: entry.reviewCount ?? 1,
         localClone,
+        hidden: Boolean(entry.hiddenAt),
+        closedAt: entry.cleanedAt ?? null,
         myAction: entry.myAction ?? null,
         draft: entry.draft ? { state: entry.draft.state, url: entry.draft.url ?? null, message: entry.draft.message ?? null } : null,
       };
@@ -174,8 +194,8 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
   const mapping: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
   const compared = items.filter((i) => i.suggestedAction && i.myAction);
   const agreement = {
-    compared: compared.length,
-    agreed: compared.filter((i) => mapping[i.suggestedAction!] === i.myAction).length,
+    compared: compared.length + state.calibration.compared,
+    agreed: compared.filter((i) => mapping[i.suggestedAction!] === i.myAction).length + state.calibration.agreed,
   };
   const babysat = (await listBabysat()).map((b) => ({
     agentId: b.agentId,
@@ -191,7 +211,7 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
     ciLimitReached: Boolean(b.ciLimitNotified),
     updatedAt: b.updatedAt,
   }));
-  return { items, unseen, agreement, babysat };
+  return { items, unseen, agreement, babysat, allTabClosedDays: ALL_TAB_CLOSED_DAYS };
 }
 
 export async function markSeen(keys: string[], seen: boolean): Promise<{ ok: boolean }> {
@@ -201,6 +221,18 @@ export async function markSeen(keys: string[], seen: boolean): Promise<{ ok: boo
       if (!entry) continue;
       if (seen) entry.seenAt = entry.seenAt ?? new Date().toISOString();
       else delete entry.seenAt;
+    }
+  });
+  return { ok: true };
+}
+
+export async function setHidden(keys: string[], hidden: boolean): Promise<{ ok: boolean }> {
+  await updateState((state) => {
+    for (const key of keys) {
+      const entry = state.reviewed[key];
+      if (!entry) continue;
+      if (hidden) entry.hiddenAt = entry.hiddenAt ?? new Date().toISOString();
+      else delete entry.hiddenAt;
     }
   });
   return { ok: true };
