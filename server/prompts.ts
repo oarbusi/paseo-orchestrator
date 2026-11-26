@@ -158,3 +158,18 @@ Rules: include only findings worth posting (skip ones you would not raise yourse
 export function ciLimitMessage(url: string, attempts: number): string {
   return `CI fix limit reached for ${url}: ${attempts} pushes in a row have not turned the checks green. Stop pushing CI fixes. Summarize for the user what is failing, what you tried, and whether you think the failure is caused by this change or by the environment (flaky tests, quotas, infrastructure). Keep answering review comments as usual, but do not push further CI fixes until the user tells you to continue.`;
 }
+
+export function adoptPrompt(input: { url: string; title: string; ci: string; unaddressed: number | null }): string {
+  return `You are taking over babysitting of an existing pull request: ${input.url} ("${input.title}").
+Your working directory is a worktree checked out on the PR's branch, tracking it on origin.
+
+Current state: checks ${input.ci.toLowerCase()}, ${input.unaddressed ?? "unknown"} unaddressed comment(s).
+
+First turn, plan only:
+1. Call subscribe_change_request with ${input.url}.
+2. Inspect failing checks (\`gh pr checks\`, \`gh run view <run-id> --log-failed\`) and unaddressed comments (\`${PR_UNADDRESSED} ${input.url}\`). Read the code involved.
+3. Reply to the user with a plan: for each failing check, the cause and the fix you would make; for each comment, whether you would fix it (and how) or reply without a change, with the exact reply text.
+4. Then stop. Do not commit, push or post anything until the user confirms. If PR updates wake you before that, only update the plan.
+
+After the user confirms, follow the PR follow-up protocol from your instructions for this and every later update.`;
+}

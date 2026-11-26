@@ -14,6 +14,7 @@ import {
 import { run, tryRun } from "./exec";
 import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
 import { refreshBabysat } from "./babysit";
+import { localRepoRoot } from "./projects";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { rereviewPrompt, requestedReviewPrompt } from "./prompts";
 import { getPaseo } from "./runtime";
@@ -30,12 +31,6 @@ interface SearchResult {
   repository: { nameWithOwner: string };
 }
 
-async function localRepoRoot(paseo: PaseoApi, nameWithOwner: string): Promise<string | null> {
-  const { projects } = await paseo.projects.list();
-  const key = `remote:github.com/${nameWithOwner}`.toLowerCase();
-  const match = projects.find((p) => (p.projectKey ?? "").toLowerCase() === key);
-  return match?.projectRootPath ?? null;
-}
 
 function reviewerOptions(profile: Awaited<ReturnType<typeof findProfile>>, repo: string, number: number, prompt: string) {
   return {

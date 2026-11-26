@@ -1,8 +1,11 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { MAX_CI_FIX_ATTEMPTS } from "./config";
-import { prStatus, unaddressedCount, type PrStatus } from "./github";
+import { IMPLEMENTER_PROFILE, MAX_CI_FIX_ATTEMPTS, META } from "./config";
+import { run } from "./exec";
+import { prStatus, unaddressedCount, viewerLogin, type PrStatus } from "./github";
 import { notify } from "./notify";
-import { ciLimitMessage } from "./prompts";
+import { localRepoRoot } from "./projects";
+import { agentConfigFromProfile, findProfile } from "./profiles";
+import { adoptPrompt, ciLimitMessage } from "./prompts";
 import { loadState, updateState, type BabysatEntry } from "./state";
 
 async function sendQueued(paseo: PaseoApi, agentId: string, text: string): Promise<void> {
@@ -21,12 +24,12 @@ async function sendQueued(paseo: PaseoApi, agentId: string, text: string): Promi
 export async function trackImplementerPr(
   paseo: PaseoApi,
   agent: { id: string; cwd: string; workspaceId: string | null },
+  knownUrl?: string,
 ): Promise<BabysatEntry | null> {
   const existing = (await loadState()).babysat[agent.id];
   if (existing && existing.state !== "OPEN" && existing.closedNotified) return existing;
-  const status: PrStatus | null = existing
-    ? await prStatus({ url: existing.url })
-    : await prStatus({ cwd: agent.cwd });
+  const url = existing?.url ?? knownUrl;
+  const status: PrStatus | null = url ? await prStatus({ url }) : await prStatus({ cwd: agent.cwd });
   if (!status) return existing ?? null;
   const unaddressed = status.state === "OPEN" ? await unaddressedCount(status.url) : 0;
 
@@ -83,4 +86,75 @@ export async function refreshBabysat(paseo: PaseoApi): Promise<void> {
 export async function listBabysat(): Promise<BabysatEntry[]> {
   const { babysat } = await loadState();
   return Object.values(babysat).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * Opt-in babysitting for a PR opened outside the review loop: a worktree on the PR branch and an
+ * Implementer agent whose first turn is a plan the user confirms before anything is pushed or posted.
+ */
+export async function adoptPr(paseo: PaseoApi, rawUrl: string): Promise<{ started: boolean; message: string; agentId?: string }> {
+  const url = rawUrl.trim().replace(/\/(files|commits|checks)\/?$/, "").replace(/[?#].*$/, "");
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
+  if (!match) return { started: false, message: "Paste a GitHub PR URL like https://github.com/owner/repo/pull/123." };
+  const [, repo, num] = match;
+
+  const existing = Object.values((await loadState()).babysat).find((b) => b.url === url && b.state === "OPEN");
+  if (existing) {
+    const alive = await paseo.agents.ref(existing.agentId).refresh().catch(() => null);
+    if (alive && !alive.agent.archivedAt) return { started: false, message: "This PR is already being babysat.", agentId: existing.agentId };
+  }
+
+  const status = await prStatus({ url });
+  if (!status) return { started: false, message: "Could not read the PR from GitHub." };
+  if (status.state !== "OPEN") return { started: false, message: `The PR is ${status.state.toLowerCase()}.` };
+  const author = JSON.parse(await run("gh", ["pr", "view", url, "--json", "author"])) as { author: { login: string } };
+  if (author.author.login !== (await viewerLogin())) return { started: false, message: "Only your own PRs can be babysat." };
+
+  const root = await localRepoRoot(paseo, repo);
+  if (!root) return { started: false, message: `${repo} is not a local Paseo project. Add it in Paseo first.` };
+  const profile = await findProfile(paseo, IMPLEMENTER_PROFILE);
+  if (!profile) return { started: false, message: `No agent profile named "${IMPLEMENTER_PROFILE}".` };
+
+  const workspace = await paseo.workspaces.create({
+    title: `Babysit ${repo.split("/")[1]}#${num}`,
+    source: {
+      kind: "worktree",
+      cwd: root,
+      action: "checkout",
+      checkoutSource: { kind: "change_request", forge: "github", number: Number(num) },
+    },
+  });
+  const unaddressed = await unaddressedCount(url);
+  const agent = await workspace.agents.create({
+    config: agentConfigFromProfile(profile),
+    title: `Babysit: ${repo.split("/")[1]}#${num}`.slice(0, 60),
+    prompt: adoptPrompt({ url, title: status.title, ci: status.ci, unaddressed }),
+    labels: { role: "implementer" },
+    metadata: { [META]: { role: "implementer", stage: "approved", rounds: 0, adopted: true } },
+  });
+  await trackImplementerPr(paseo, { id: agent.id, cwd: workspace.directory ?? root, workspaceId: workspace.id }, url);
+  console.log(`[babysit] adopted ${url} with agent ${agent.id}`);
+  return { started: true, message: "Babysitter started. Its first message is a plan for you to confirm.", agentId: agent.id };
+}
+
+/** The user's open PRs, marked with whether they are already babysat and whether the repo is local. */
+export async function babysitCandidates(paseo: PaseoApi) {
+  const prs = JSON.parse(
+    await run("gh", ["search", "prs", "--author=@me", "--state=open", "--json", "number,title,url,isDraft,repository", "--limit", "50"]),
+  ) as Array<{ number: number; title: string; url: string; isDraft: boolean; repository: { nameWithOwner: string } }>;
+  const { babysat } = await loadState();
+  const roots = new Map<string, boolean>();
+  const items = [];
+  for (const pr of prs) {
+    const repo = pr.repository.nameWithOwner;
+    if (!roots.has(repo)) roots.set(repo, (await localRepoRoot(paseo, repo)) !== null);
+    let babysitterId: string | null = null;
+    const entry = Object.values(babysat).find((b) => b.url === pr.url && b.state === "OPEN");
+    if (entry) {
+      const alive = await paseo.agents.ref(entry.agentId).refresh().catch(() => null);
+      if (alive && !alive.agent.archivedAt) babysitterId = entry.agentId;
+    }
+    items.push({ url: pr.url, repo, number: pr.number, title: pr.title, isDraft: pr.isDraft, babysitterId, local: roots.get(repo)! });
+  }
+  return { items };
 }

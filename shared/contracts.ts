@@ -77,3 +77,28 @@ export const draftReviewRpc = defineRpc({
   input: z.object({ key: z.string() }),
   output: z.object({ started: z.boolean(), message: z.string() }),
 });
+
+export const babysitStartRpc = defineRpc({
+  name: "orchestrator.babysit.start",
+  input: z.object({ url: z.string() }),
+  output: z.object({ started: z.boolean(), message: z.string(), agentId: z.string().optional() }),
+});
+
+export const babysitCandidateSchema = z.object({
+  url: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  isDraft: z.boolean(),
+  /** Agent already babysitting this PR, if any. */
+  babysitterId: z.string().nullable(),
+  /** False when the repo is not a local Paseo project (a worktree can't be created). */
+  local: z.boolean(),
+});
+export type BabysitCandidate = z.infer<typeof babysitCandidateSchema>;
+
+export const babysitCandidatesRpc = defineRpc({
+  name: "orchestrator.babysit.candidates",
+  input: z.object({}),
+  output: z.object({ items: z.array(babysitCandidateSchema) }),
+});
