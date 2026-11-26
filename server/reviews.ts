@@ -2,13 +2,18 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { ReviewItem, listReviewsRpc } from "../shared/contracts";
 import { run } from "./exec";
+import { myLatestReview, viewerLogin } from "./github";
 import { setPaseo } from "./runtime";
 import { listBabysat } from "./babysit";
 import { findLocalClone } from "./projects";
 import { loadState, updateState, type ReviewedEntry } from "./state";
 
 const PR_STATE_TTL_MS = 10 * 60 * 1000;
-const prCache = new Map<string, { at: number; state: ReviewItem["prState"]; title: string; author: string; url: string }>();
+const prCache = new Map<
+  string,
+  { at: number; state: ReviewItem["prState"]; title: string; author: string; url: string; mine?: string | null }
+>();
+let viewer: string | null = null;
 
 async function prInfo(key: string, entry: ReviewedEntry) {
   const cached = prCache.get(key);
@@ -19,7 +24,10 @@ async function prInfo(key: string, entry: ReviewedEntry) {
       await run("gh", ["pr", "view", number, "-R", repo, "--json", "state,title,author,url"]),
     ) as { state: string; title: string; author: { login: string }; url: string };
     const state = (["OPEN", "MERGED", "CLOSED"].includes(view.state) ? view.state : "UNKNOWN") as ReviewItem["prState"];
-    const info = { at: Date.now(), state, title: view.title, author: view.author.login, url: view.url };
+    // The user's own review, so an approval shows on the card within the cache TTL.
+    viewer = viewer ?? (await viewerLogin().catch(() => null));
+    const mine = viewer ? await myLatestReview(repo, Number(number), viewer) : null;
+    const info = { at: Date.now(), state, title: view.title, author: view.author.login, url: view.url, mine };
     prCache.set(key, info);
     return info;
   } catch {
@@ -89,6 +97,10 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
       if (!entry.title || !entry.author || !entry.url) {
         Object.assign(entry, { title: info.title, author: info.author, url: info.url });
         update(key, { title: info.title, author: info.author, url: info.url });
+      }
+      if (info.mine && info.mine !== entry.myAction && ["APPROVED", "CHANGES_REQUESTED", "COMMENTED"].includes(info.mine)) {
+        entry.myAction = info.mine as ReviewedEntry["myAction"];
+        update(key, { myAction: entry.myAction });
       }
 
       let reviewState: ReviewItem["reviewState"] = "missing";
