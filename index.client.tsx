@@ -1,7 +1,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { MyPrsScreen, MyPrsSidebarItem } from "./client/my-prs";
+import { NonEpicScreen, NonEpicSidebarItem } from "./client/nonepic";
 import { ReviewsScreen, ReviewsSidebarItem } from "./client/reviews";
-import { babysitStartRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { babysitStartRpc, nonEpicTriageRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 
 export default function contribute(client: PluginClientContext) {
   const removeScreen = client.addScreen({ id: "reviews", title: "PR reviews", Component: ReviewsScreen });
@@ -60,7 +61,34 @@ export default function contribute(client: PluginClientContext) {
       openScreen({ screenId: "my-prs" });
     },
   });
+  const removeNonEpicScreen = client.addScreen({ id: "non-epic", title: "Non-epic", Component: NonEpicScreen });
+  const removeNonEpicSidebar = client.addSidebarHeaderItem({ id: "non-epic", title: "Non-epic", Component: NonEpicSidebarItem });
+  const removeNonEpicItem = client.addCommandCenterItem({
+    id: "non-epic",
+    title: "Orchestrator: non-epic tickets",
+    icon: "ListTodo",
+    keywords: ["jira", "non-epic", "triage", "tickets", "ready for work", "orchestrator"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: "non-epic" });
+    },
+  });
+  const removeNonEpicSlash = client.addSlashCommand({
+    name: "non-epic",
+    description: "Pull the top non-epic Ready for Work tickets from Jira and triage them",
+    argumentHint: "",
+    context: "workspace",
+    async onSubmit({ rpc, openScreen }) {
+      const result = await rpc(nonEpicTriageRpc, {});
+      if (!result.started) throw new Error(result.message);
+      openScreen({ screenId: "non-epic" });
+    },
+  });
   return () => {
+    removeNonEpicScreen();
+    removeNonEpicSidebar();
+    removeNonEpicItem();
+    removeNonEpicSlash();
     removeMyPrsScreen();
     removeMyPrsSidebar();
     removeBabysitItem();

@@ -121,3 +121,55 @@ export const hideReviewsRpc = defineRpc({
   input: z.object({ keys: z.array(z.string()), hidden: z.boolean() }),
   output: z.object({ ok: z.boolean() }),
 });
+
+export const ticketSchema = z.object({
+  key: z.string(),
+  url: z.string(),
+  rank: z.number(),
+  summary: z.string(),
+  type: z.string(),
+  priority: z.string(),
+  components: z.array(z.string()),
+  repo: z.string().nullable(),
+  repoSource: z.enum(["component", "agent"]),
+  /** False once the ticket left Ready for Work (e.g. started → In Progress). */
+  inQueue: z.boolean(),
+  hidden: z.boolean(),
+  triage: z.object({
+    state: z.enum(["pending", "running", "done", "failed"]),
+    effort: z.enum(["quick", "medium", "needs-detail", "non-coding"]).nullable(),
+    confidence: z.enum(["low", "medium", "high"]).nullable(),
+    summary: z.string().nullable(),
+    approach: z.array(z.string()),
+    files: z.array(z.string()),
+    questions: z.array(z.string()),
+    error: z.string().nullable(),
+  }),
+  started: z
+    .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
+    .nullable(),
+});
+export type Ticket = z.infer<typeof ticketSchema>;
+
+export const nonEpicViewRpc = defineRpc({
+  name: "orchestrator.nonepic.view",
+  input: z.object({}),
+  output: z.object({
+    status: z.enum(["idle", "fetching", "triaging"]),
+    runAt: z.string().nullable(),
+    total: z.number().nullable(),
+    error: z.string().nullable(),
+    tickets: z.array(ticketSchema),
+  }),
+});
+
+const actionResult = z.object({ started: z.boolean(), message: z.string(), agentId: z.string().optional() });
+
+export const nonEpicTriageRpc = defineRpc({ name: "orchestrator.nonepic.triage", input: z.object({}), output: actionResult });
+export const nonEpicRetriageRpc = defineRpc({ name: "orchestrator.nonepic.retriage", input: z.object({ key: z.string() }), output: actionResult });
+export const nonEpicStartRpc = defineRpc({ name: "orchestrator.nonepic.start", input: z.object({ key: z.string() }), output: actionResult });
+export const nonEpicHideRpc = defineRpc({
+  name: "orchestrator.nonepic.hide",
+  input: z.object({ keys: z.array(z.string()), hidden: z.boolean() }),
+  output: z.object({ ok: z.boolean() }),
+});
