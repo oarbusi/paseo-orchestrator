@@ -1,0 +1,255 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/server";
+import { IMPLEMENTER_PROFILE, MAX_REVIEW_ROUNDS, META, REVIEWER_PROFILE } from "./config";
+import { collectWorkDiff } from "./git";
+import { agentConfigFromProfile, findProfile } from "./profiles";
+import {
+  changesMessage,
+  implementerInstructions,
+  lgtmMessage,
+  limitMessage,
+  loopReviewPrompt,
+  reviewerInstructions,
+} from "./prompts";
+import { setPaseo } from "./runtime";
+
+type Stage = "implementing" | "reviewing" | "approved" | "needs-human";
+
+interface ImplementerMeta {
+  role: "implementer";
+  stage?: Stage;
+  rounds?: number;
+  lastFingerprint?: string;
+  reviewerId?: string;
+}
+
+interface ReviewerMeta {
+  role: "reviewer";
+  kind: "loop" | "requested";
+  implementerId?: string;
+  round?: number;
+}
+
+type OrchestratorMeta = ImplementerMeta | ReviewerMeta;
+
+function readMeta(metadata: Record<string, JsonValue> | null | undefined): OrchestratorMeta | null {
+  const value = metadata?.[META];
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const role = (value as Record<string, unknown>).role;
+  return role === "implementer" || role === "reviewer" ? (value as unknown as OrchestratorMeta) : null;
+}
+
+function toJson(meta: OrchestratorMeta): Record<string, JsonValue> {
+  return { [META]: JSON.parse(JSON.stringify(meta)) as JsonValue };
+}
+
+/** Agents with an in-flight transition, so overlapping events don't double-trigger. */
+const busy = new Set<string>();
+
+export async function finalAssistantText(paseo: PaseoApi, agentId: string, turnId: string | null): Promise<string> {
+  const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+  const entries = turnId ? page.entries.filter((e) => e.turnId === turnId) : page.entries;
+  let text = "";
+  for (const { item } of entries) {
+    if (item.type === "user_message") text = "";
+    else if (item.type === "assistant_message") text += item.text;
+  }
+  return text.trim();
+}
+
+async function sendToAgent(paseo: PaseoApi, agentId: string, text: string): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  try {
+    await ref.send(text, { activeTurnBehavior: "queue" });
+  } catch {
+    await ref.send(text);
+  }
+}
+
+/** Starts a reviewer for the implementer's current diff. Returns a human-readable status. */
+export async function startLoopReview(
+  paseo: PaseoApi,
+  agent: Pick<PluginHookAgent, "id" | "cwd" | "workspaceId" | "title">,
+  meta: ImplementerMeta,
+  options: { force?: boolean } = {},
+): Promise<string> {
+  if (busy.has(agent.id)) return "A review transition is already running for this agent.";
+  busy.add(agent.id);
+  try {
+    const rounds = meta.rounds ?? 0;
+    if (!options.force && rounds >= MAX_REVIEW_ROUNDS) return "Review round limit reached.";
+    const diff = await collectWorkDiff(agent.cwd);
+    if (!diff) return "No changes against the base branch to review.";
+    if (!options.force && diff.fingerprint === meta.lastFingerprint) return "Diff unchanged since the last review.";
+
+    const profile = await findProfile(paseo, REVIEWER_PROFILE);
+    if (!profile) return `No agent profile named "${REVIEWER_PROFILE}".`;
+
+    const round = rounds + 1;
+    const reviewerMeta: ReviewerMeta = { role: "reviewer", kind: "loop", implementerId: agent.id, round };
+    const createOptions = {
+      config: agentConfigFromProfile(profile),
+      title: `Review r${round}: ${agent.title ?? agent.id.slice(0, 8)}`.slice(0, 60),
+      prompt: loopReviewPrompt(diff, round, agent.title),
+      labels: { role: "reviewer" },
+      metadata: toJson(reviewerMeta),
+    };
+    const reviewer = agent.workspaceId
+      ? await paseo.workspaces.ref(agent.workspaceId).agents.create(createOptions)
+      : await paseo.agents.create({ ...createOptions, cwd: agent.cwd });
+
+    await paseo.agents.ref(agent.id).setMetadata(
+      toJson({ ...meta, stage: "reviewing", rounds: round, lastFingerprint: diff.fingerprint, reviewerId: reviewer.id }),
+    );
+    console.log(`[review-loop] round ${round} reviewer ${reviewer.id} for implementer ${agent.id}`);
+    return `Started review round ${round}.`;
+  } finally {
+    busy.delete(agent.id);
+  }
+}
+
+async function onReviewerDone(
+  paseo: PaseoApi,
+  reviewer: PluginHookAgent,
+  meta: ReviewerMeta,
+  turnId: string | null,
+  completed: boolean,
+): Promise<void> {
+  if (meta.kind !== "loop" || !meta.implementerId) return;
+  const implRef = paseo.agents.ref(meta.implementerId);
+  const snapshot = await implRef.refresh();
+  const implMeta = readMeta(snapshot?.agent.metadata ?? null);
+  if (!implMeta || implMeta.role !== "implementer" || implMeta.reviewerId !== reviewer.id) return;
+
+  if (!completed) {
+    // Reviewer failed or was canceled: let the next implementer turn trigger a fresh review.
+    await implRef.setMetadata(
+      toJson({ ...implMeta, stage: "implementing", rounds: Math.max(0, (implMeta.rounds ?? 1) - 1), lastFingerprint: undefined }),
+    );
+    return;
+  }
+
+  const raw = await finalAssistantText(paseo, reviewer.id, turnId);
+  const lgtm = /VERDICT:\s*LGTM/i.test(raw);
+  const review = raw.replace(/^.*VERDICT:.*$/gim, "").trim() || "(no findings)";
+  const round = meta.round ?? implMeta.rounds ?? 1;
+
+  let stage: Stage;
+  let message: string;
+  if (lgtm) {
+    stage = "approved";
+    message = lgtmMessage(round, review);
+  } else if (round < MAX_REVIEW_ROUNDS) {
+    stage = "implementing";
+    message = changesMessage(round, review);
+  } else {
+    stage = "needs-human";
+    message = limitMessage(review);
+  }
+  await implRef.setMetadata(toJson({ ...implMeta, stage }));
+  await sendToAgent(paseo, meta.implementerId, message);
+  await paseo.agents.ref(reviewer.id).archive();
+  console.log(`[review-loop] implementer ${meta.implementerId} → ${stage}`);
+}
+
+export function registerReviewLoop(server: PluginServerContext): Array<() => void> {
+  return [
+    // Tag agents launched with the Implementer profile, even from the UI.
+    server.addHook("agent.create.before", async ({ request }, { paseo }) => {
+      setPaseo(paseo);
+      if (readMeta(request.metadata)) return;
+      const profile = await findProfile(paseo, IMPLEMENTER_PROFILE);
+      if (!profile) return;
+      const config = request.config;
+      const matches =
+        config.provider === profile.provider &&
+        (!profile.model || config.model === profile.model) &&
+        (!profile.modeId || config.modeId === profile.modeId);
+      if (!matches) return;
+      return { ...request, metadata: { ...request.metadata, ...toJson({ role: "implementer", stage: "implementing", rounds: 0 }) } };
+    }),
+
+    // Labels set via create_agent (role=implementer|reviewer) become metadata; append role instructions.
+    server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+      setPaseo(paseo);
+      if (request.purpose !== "interactive") return;
+      let meta = readMeta(request.metadata);
+      let metadata: Record<string, JsonValue> | undefined;
+      if (!meta && request.labels.role === "implementer") {
+        meta = { role: "implementer", stage: "implementing", rounds: 0 };
+        metadata = { ...request.metadata, ...toJson(meta) };
+      }
+      if (!meta) return;
+      const extra = meta.role === "implementer" ? implementerInstructions() : reviewerInstructions();
+      return {
+        ...request,
+        appendSystemPrompt: [...(request.appendSystemPrompt ?? []), extra],
+        ...(metadata ? { metadata } : {}),
+      };
+    }),
+
+    server.addHook("agent.turn.after", async (event, { paseo }) => {
+      setPaseo(paseo);
+      const meta = readMeta(event.agent.metadata);
+      if (!meta || event.agent.background) return;
+      try {
+        if (meta.role === "reviewer") {
+          await onReviewerDone(paseo, event.agent, meta, event.turnId, event.outcome.kind === "completed");
+          return;
+        }
+        if (event.outcome.kind !== "completed") return;
+        if ((meta.stage ?? "implementing") !== "implementing") return;
+        await startLoopReview(paseo, event.agent, meta);
+      } catch (error) {
+        console.error(`[review-loop] ${event.agent.id}:`, error);
+      }
+    }),
+
+    // Reviewers are read-only: refuse plan prompts and anything but read-only git/gh commands.
+    server.addHook("agent.permission.before", async (event, { paseo }) => {
+      const meta = readMeta(event.agent.metadata);
+      if (meta?.role !== "reviewer") return;
+      const ref = paseo.agents.ref(event.agent.id);
+      const req = event.request;
+      if (req.kind === "plan") {
+        await ref.respondToPermission({
+          requestId: req.id,
+          response: { behavior: "deny", message: "Do not present a plan. Reply with the review text directly." },
+        });
+        return;
+      }
+      const command = typeof req.input?.command === "string" ? req.input.command.trim() : null;
+      const readOnly =
+        command !== null &&
+        !/[;&|`$><]/.test(command) &&
+        /^(git (diff|log|show|status|blame|merge-base|rev-parse|ls-files)|gh pr (view|diff|checks)|gh api (?!.*-X)(?!.*--method))\b/.test(command);
+      await ref.respondToPermission({
+        requestId: req.id,
+        response: readOnly
+          ? { behavior: "allow" }
+          : { behavior: "deny", message: "Reviewers are read-only. Use file reads and read-only git commands." },
+      });
+    }),
+  ];
+}
+
+/** RPC: reset rounds and review the agent's current diff now. */
+export async function reviewNow(paseo: PaseoApi, agentId: string): Promise<{ started: boolean; message: string }> {
+  setPaseo(paseo);
+  const ref = paseo.agents.ref(agentId);
+  const snapshot = await ref.refresh();
+  if (!snapshot) return { started: false, message: "Agent not found." };
+  const agent = snapshot.agent;
+  const existing = readMeta(agent.metadata ?? null);
+  if (existing?.role === "reviewer") return { started: false, message: "This agent is a reviewer." };
+  const meta: ImplementerMeta = { role: "implementer", stage: "implementing", rounds: 0 };
+  await ref.setMetadata(toJson(meta));
+  const message = await startLoopReview(
+    paseo,
+    { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId ?? null, title: agent.title ?? null },
+    meta,
+    { force: true },
+  );
+  return { started: message.startsWith("Started"), message };
+}

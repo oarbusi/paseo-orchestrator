@@ -1,0 +1,199 @@
+import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { openExternalUrl } from "@getpaseo/plugin/client";
+import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { listReviewsRpc, markSeenRpc, pollNowRpc, type ReviewItem } from "../shared/contracts";
+
+const QUERY_KEY = ["orchestrator", "reviews"];
+const REFRESH_MS = 60_000;
+
+function useReviews() {
+  const list = useRpc(listReviewsRpc);
+  return useQuery({ queryKey: QUERY_KEY, queryFn: () => list({}), refetchInterval: REFRESH_MS });
+}
+
+function timeAgo(iso: string): string {
+  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
+  if (minutes < 60) return `${Math.max(minutes, 1)}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: string } {
+  switch (item.reviewState) {
+    case "reviewing":
+      return { label: "Reviewing…", color: theme.colors.foregroundMuted };
+    case "needs-attention":
+      return { label: "Needs attention", color: theme.colors.statusWarning };
+    case "missing":
+      return { label: "Agent missing", color: theme.colors.foregroundMuted };
+  }
+  switch (item.suggestedAction) {
+    case "APPROVE":
+      return { label: "Approve", color: theme.colors.statusSuccess };
+    case "REQUEST_CHANGES":
+      return { label: "Request changes", color: theme.colors.statusDanger };
+    case "COMMENT":
+      return { label: "Comment", color: theme.colors.statusWarning };
+    default:
+      return { label: "Done", color: theme.colors.foregroundMuted };
+  }
+}
+
+function Chip({ label, color, theme }: { label: string; color: string; theme: PluginTheme }) {
+  return (
+    <View style={{ borderWidth: 1, borderColor: color, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 }}>
+      <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{label}</Text>
+    </View>
+  );
+}
+
+function Button({ label, onPress, theme, primary }: { label: string; onPress: () => void; theme: PluginTheme; primary?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={{
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
+      }}
+    >
+      <Text style={{ color: primary ? theme.colors.accentForeground : theme.colors.foreground, fontSize: 13 }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+type Filter = "new" | "open" | "all";
+
+export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
+  const { data, isLoading, error, refetch, isFetching } = useReviews();
+  const queryClient = useQueryClient();
+  const markSeenCall = useRpc(markSeenRpc);
+  const pollNow = useRpc(pollNowRpc);
+  const toast = useToast();
+  const [filter, setFilter] = useState<Filter>("new");
+
+  const markSeen = useMutation({
+    mutationFn: (input: { keys: string[]; seen: boolean }) => markSeenCall(input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+
+  const items = useMemo(() => {
+    const all = data?.items ?? [];
+    if (filter === "new") return all.filter((i) => !i.seen && i.prState === "OPEN");
+    if (filter === "open") return all.filter((i) => i.prState === "OPEN");
+    return all;
+  }, [data, filter]);
+
+  const pad = layout.compact ? 16 : 24;
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
+
+  function openReview(item: ReviewItem) {
+    if (navigation) navigation.openAgent({ agentId: item.agentId, focusHost: navigation.supportsFocusHost || undefined });
+    if (!item.seen) markSeen.mutate({ keys: [item.key], seen: true });
+  }
+
+  async function checkNow() {
+    const result = await pollNow({});
+    toast.show(result.message, { variant: result.started > 0 ? "success" : "default" });
+    await refetch();
+  }
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
+      <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8, alignItems: layout.compact ? "stretch" : "center" }}>
+        <View style={{ flexDirection: "row", gap: 6, flex: 1 }}>
+          {(["new", "open", "all"] as const).map((f) => (
+            <Button
+              key={f}
+              theme={theme}
+              primary={filter === f}
+              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open PRs" : "All"}
+              onPress={() => setFilter(f)}
+            />
+          ))}
+        </View>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {filter === "new" && items.length > 0 ? (
+            <Button theme={theme} label="Mark all seen" onPress={() => markSeen.mutate({ keys: items.map((i) => i.key), seen: true })} />
+          ) : null}
+          <Button theme={theme} label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+          <Button theme={theme} label="Check GitHub now" onPress={() => void checkNow()} />
+        </View>
+      </View>
+
+      {isLoading ? <Text style={muted}>Loading reviews…</Text> : null}
+      {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
+      {!isLoading && !error && items.length === 0 ? (
+        <Text style={muted}>{filter === "new" ? "Nothing new. Reviews from the poller show up here." : "No reviews yet."}</Text>
+      ) : null}
+
+      {items.map((item) => {
+        const v = verdict(item, theme);
+        return (
+          <View
+            key={item.key}
+            style={{
+              backgroundColor: theme.colors.surface1,
+              borderWidth: 1,
+              borderColor: item.seen ? theme.colors.border : theme.colors.accent,
+              borderRadius: 12,
+              padding: layout.compact ? 12 : 16,
+              gap: 8,
+            }}
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {item.repo}#{item.number}
+                  {item.prState !== "OPEN" ? ` · ${item.prState.toLowerCase()}` : ""}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
+                <Text style={muted}>
+                  by @{item.author} · reviewed {timeAgo(item.at)}
+                </Text>
+              </View>
+              <Chip label={v.label} color={v.color} theme={theme} />
+            </View>
+            {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {navigation ? <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} /> : null}
+              <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
+              <Button
+                theme={theme}
+                label={item.seen ? "Mark unseen" : "Mark seen"}
+                onPress={() => markSeen.mutate({ keys: [item.key], seen: !item.seen })}
+              />
+            </View>
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+export function ReviewsSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const { data } = useReviews();
+  const unseen = data?.unseen ?? 0;
+  return (
+    <SidebarRow
+      icon="GitPullRequest"
+      active={currentScreen?.screenId === "reviews"}
+      onPress={() => openScreen({ screenId: "reviews" })}
+      trailing={
+        unseen > 0 ? (
+          <View style={{ backgroundColor: theme.colors.accent, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1 }}>
+            <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>{unseen}</Text>
+          </View>
+        ) : undefined
+      }
+    />
+  );
+}
