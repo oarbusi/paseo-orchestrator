@@ -3,6 +3,7 @@ import {
   IMPLEMENTER_PROFILE,
   MAX_CI_FIX_ATTEMPTS,
   META,
+  CI_FAILURE_MAX_WAIT_MS,
   WAKE_DEBOUNCE_MS,
   WAKE_MAX_WAIT_MS,
   worktreesAllowed,
@@ -63,6 +64,13 @@ export async function trackImplementerPr(
     updatedAt: new Date().toISOString(),
     woken: existing?.woken,
     pendingWake: existing?.pendingWake,
+    // Keep the first time this commit was seen failing; reset when the commit changes or CI recovers.
+    ciFailingSince:
+      status.ci !== "FAILURE"
+        ? undefined
+        : existing?.ciFailingSince?.sha === status.headSha
+          ? existing.ciFailingSince
+          : { sha: status.headSha, at: new Date().toISOString() },
   };
 
   const label = `${status.repo.split("/")[1]}#${status.number}`;
@@ -89,7 +97,11 @@ export async function trackImplementerPr(
 function actionableTriggers(entry: BabysatEntry, status: PrStatus, items: UnaddressedItem[]): string[] {
   if (status.state !== "OPEN") return [];
   const triggers: string[] = [];
-  if (status.ci === "FAILURE" && !entry.ciLimitNotified) triggers.push(`ci:${status.headSha}`);
+  if (status.ci === "FAILURE" && !entry.ciLimitNotified) {
+    // Wait for the whole run so the agent sees every failure, unless it has been failing too long.
+    const since = entry.ciFailingSince ? new Date(entry.ciFailingSince.at).getTime() : Date.now();
+    if (!status.ciRunning || Date.now() - since >= CI_FAILURE_MAX_WAIT_MS) triggers.push(`ci:${status.headSha}`);
+  }
   for (const item of items) triggers.push(`c:${item.triggerKey}`);
   if (status.ci === "SUCCESS" && status.isDraft) triggers.push(`ready:${status.headSha}`);
   return triggers;
