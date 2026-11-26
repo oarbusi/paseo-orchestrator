@@ -29,6 +29,16 @@ export function isBotAuthor(login: string, type?: string): boolean {
   return /\[bot\]$/i.test(login) || /bot$/i.test(login) || /^svc-/i.test(login);
 }
 
+/**
+ * Repos too large for worktrees ("owner/name", case-insensitive). Requested reviews run diff-only,
+ * and babysitting is refused.
+ */
+export const NO_WORKTREE_REPOS = ["10gen/mms"];
+
+export function worktreesAllowed(nameWithOwner: string): boolean {
+  return !NO_WORKTREE_REPOS.some((r) => r.toLowerCase() === nameWithOwner.toLowerCase());
+}
+
 /** Where reviewers for repos without a local clone run. */
 export const FALLBACK_REVIEW_CWD = join(homedir(), "Documents", "ai-workspace");
 

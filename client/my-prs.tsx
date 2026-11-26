@@ -148,7 +148,7 @@ function PrCard(props: {
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
   const b = row.babysat;
   const chip = b ? ciChip(b, theme) : { label: "Not babysat", color: theme.colors.foregroundMuted };
-  const local = row.candidate?.local ?? true;
+  const blocked = row.candidate?.blockedReason ?? null;
   return (
     <View
       style={{
@@ -172,8 +172,8 @@ function PrCard(props: {
               {b.unaddressed === null ? "comments: unknown" : `${b.unaddressed} unaddressed comment${b.unaddressed === 1 ? "" : "s"}`} ·
               updated {timeAgo(b.updatedAt)}
             </Text>
-          ) : !local ? (
-            <Text style={muted}>Repo is not a local Paseo project; add it in Paseo to babysit.</Text>
+          ) : blocked ? (
+            <Text style={muted}>{blocked}</Text>
           ) : null}
         </View>
         <Chip label={chip.label} color={chip.color} theme={theme} />
@@ -181,7 +181,7 @@ function PrCard(props: {
       <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
         {props.onOpenAgent ? (
           <Button theme={theme} primary label="Open agent" onPress={props.onOpenAgent} />
-        ) : local ? (
+        ) : !blocked ? (
           <Button theme={theme} primary label={props.starting ? "Starting…" : "Babysit"} onPress={props.onBabysit} />
         ) : null}
         <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(row.url)} />

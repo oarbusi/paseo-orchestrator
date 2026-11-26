@@ -92,8 +92,8 @@ export const babysitCandidateSchema = z.object({
   isDraft: z.boolean(),
   /** Agent already babysitting this PR, if any. */
   babysitterId: z.string().nullable(),
-  /** False when the repo is not a local Paseo project (a worktree can't be created). */
-  local: z.boolean(),
+  /** Why this PR can't be babysat (not a local project, or excluded from worktrees), or null. */
+  blockedReason: z.string().nullable(),
 });
 export type BabysitCandidate = z.infer<typeof babysitCandidateSchema>;
 
