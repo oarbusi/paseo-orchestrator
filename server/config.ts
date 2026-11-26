@@ -39,6 +39,9 @@ export function worktreesAllowed(nameWithOwner: string): boolean {
   return !NO_WORKTREE_REPOS.some((r) => r.toLowerCase() === nameWithOwner.toLowerCase());
 }
 
+/** Where your git clones live; scanned for existing clones and used for new ones. */
+export const REPOS_DIR = join(homedir(), "Documents", "repositories");
+
 /** Where reviewers for repos without a local clone run. */
 export const FALLBACK_REVIEW_CWD = join(homedir(), "Documents", "ai-workspace");
 

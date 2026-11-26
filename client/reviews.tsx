@@ -5,7 +5,7 @@ import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { draftReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
+import { draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
 
 const QUERY_KEY = ["orchestrator", "reviews"];
 const REFRESH_MS = 60_000;
@@ -31,6 +31,8 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
       return { label: "Needs attention", color: theme.colors.statusWarning };
     case "missing":
       return { label: "Agent missing", color: theme.colors.foregroundMuted };
+    case "not-in-paseo":
+      return { label: "Repo not in Paseo", color: theme.colors.statusWarning };
   }
   switch (item.suggestedAction) {
     case "APPROVE":
@@ -99,6 +101,21 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   const markSeenCall = useRpc(markSeenRpc);
   const pollNow = useRpc(pollNowRpc);
   const draftCall = useRpc(draftReviewRpc);
+  const startPendingCall = useRpc(startPendingReviewRpc);
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+
+  async function startPending(item: ReviewItem, mode: "add-repo" | "diff-only") {
+    setStartingKey(item.key);
+    try {
+      const result = await startPendingCall({ key: item.key, mode });
+      toast.show(result.message, { variant: result.started ? "success" : "warning" });
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setStartingKey(null);
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    }
+  }
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>("new");
 
@@ -143,7 +160,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               key={f}
               theme={theme}
               primary={filter === f}
-              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open PRs" : "All"}
+              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open on GitHub" : "All (incl. merged)"}
               onPress={() => setFilter(f)}
             />
           ))}
@@ -198,6 +215,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               <Chip label={v.label} color={v.color} theme={theme} />
             </View>
             {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
+            {item.reviewState === "not-in-paseo" ? (
+              <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>
+                {item.repo} is not a Paseo project, so no reviewer was started.{" "}
+                {item.localClone ? "A clone already exists in ~/Documents/repositories." : "It will be cloned into ~/Documents/repositories."}
+              </Text>
+            ) : null}
             {item.draft ? (
               <Text
                 style={{
@@ -209,7 +232,19 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               </Text>
             ) : null}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {navigation ? <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} /> : null}
+              {item.reviewState === "not-in-paseo" ? (
+                <>
+                  <Button
+                    theme={theme}
+                    primary
+                    label={startingKey === item.key ? "Starting…" : item.localClone ? "Add to Paseo & review" : "Clone, add & review"}
+                    onPress={() => void startPending(item, "add-repo")}
+                  />
+                  <Button theme={theme} label="Review diff only" onPress={() => void startPending(item, "diff-only")} />
+                </>
+              ) : navigation ? (
+                <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} />
+              ) : null}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (
                 item.draft?.state === "drafted" && item.draft.url ? (

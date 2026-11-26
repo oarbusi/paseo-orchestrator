@@ -26,12 +26,14 @@ export const reviewItemSchema = z.object({
   agentId: z.string(),
   workspaceId: z.string().nullable(),
   /** "reviewing" while the reviewer runs, "done" when finished, "archived", or "missing". */
-  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing"]),
+  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo"]),
   suggestedAction: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]).nullable(),
   summary: z.string().nullable(),
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
   seen: z.boolean(),
   reviewCount: z.number(),
+  /** For "not-in-paseo": whether a clone already exists under ~/Documents/repositories. */
+  localClone: z.boolean(),
   myAction: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]).nullable(),
   draft: z
     .object({ state: z.enum(["drafting", "drafted", "failed"]), url: z.string().nullable(), message: z.string().nullable() })
@@ -101,4 +103,10 @@ export const babysitCandidatesRpc = defineRpc({
   name: "orchestrator.babysit.candidates",
   input: z.object({}),
   output: z.object({ items: z.array(babysitCandidateSchema) }),
+});
+
+export const startPendingReviewRpc = defineRpc({
+  name: "orchestrator.reviews.start-pending",
+  input: z.object({ key: z.string(), mode: z.enum(["add-repo", "diff-only"]) }),
+  output: z.object({ started: z.boolean(), message: z.string() }),
 });

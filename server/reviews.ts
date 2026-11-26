@@ -4,6 +4,7 @@ import type { ReviewItem, listReviewsRpc } from "../shared/contracts";
 import { run } from "./exec";
 import { setPaseo } from "./runtime";
 import { listBabysat } from "./babysit";
+import { findLocalClone } from "./projects";
 import { loadState, updateState, type ReviewedEntry } from "./state";
 
 const PR_STATE_TTL_MS = 10 * 60 * 1000;
@@ -92,7 +93,11 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
 
       let reviewState: ReviewItem["reviewState"] = "missing";
       let workspaceId: string | null = null;
-      try {
+      let localClone = false;
+      if (entry.pending) {
+        reviewState = "not-in-paseo";
+        localClone = (await findLocalClone(repo)) !== null;
+      } else try {
         const snapshot = await paseo.agents.ref(entry.agentId).refresh();
         const agent = snapshot?.agent;
         if (agent) {
@@ -138,6 +143,7 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         // Archiving the reviewer session counts as done.
         seen: Boolean(entry.seenAt) || reviewState === "archived",
         reviewCount: entry.reviewCount ?? 1,
+        localClone,
         myAction: entry.myAction ?? null,
         draft: entry.draft ? { state: entry.draft.state, url: entry.draft.url ?? null, message: entry.draft.message ?? null } : null,
       };
