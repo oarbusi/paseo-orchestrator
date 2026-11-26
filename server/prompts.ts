@@ -59,6 +59,7 @@ export function requestedReviewPrompt(input: {
   diff: string;
   truncated: boolean;
   localCheckout: boolean;
+  notes?: string;
 }): string {
   const where = input.localCheckout
     ? "The PR is checked out in your working directory, so you can read surrounding code."
@@ -71,7 +72,10 @@ ${input.url}
 
 You are reviewing on behalf of the user, who was requested as a reviewer. Your output stays local; never post to GitHub. ${where}
 
-PR description:
+${input.notes?.trim() ? `Context from the user (take this into account first):
+${input.notes.trim()}
+
+` : ""}PR description:
 ${input.body.trim() || "(empty)"}
 
 Reply with:

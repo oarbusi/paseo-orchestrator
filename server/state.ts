@@ -13,7 +13,13 @@ export interface ReviewedEntry {
   summary?: string;
   seenAt?: string;
   /** Set while no reviewer was started because the repo is not a Paseo project; agentId is "". */
-  pending?: "not-in-paseo";
+  /**
+   * Set while no reviewer was started (agentId is ""): the repo is not a Paseo project, or a bot PR
+   * where the user is requested personally and wants to add context first.
+   */
+  pending?: "not-in-paseo" | "awaiting-input";
+  /** Context the user gave before starting the review. */
+  userNotes?: string;
   /** Workspace the plugin created for this review (worktree), archived on merge/close. */
   workspaceId?: string;
   /** Set once the PR closed and the reviewer + workspace were archived (≈ when it closed). */

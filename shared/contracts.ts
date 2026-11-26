@@ -26,7 +26,7 @@ export const reviewItemSchema = z.object({
   agentId: z.string(),
   workspaceId: z.string().nullable(),
   /** "reviewing" while the reviewer runs, "done" when finished, "archived", or "missing". */
-  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo"]),
+  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo", "awaiting-input"]),
   suggestedAction: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]).nullable(),
   summary: z.string().nullable(),
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
@@ -112,7 +112,7 @@ export const babysitCandidatesRpc = defineRpc({
 
 export const startPendingReviewRpc = defineRpc({
   name: "orchestrator.reviews.start-pending",
-  input: z.object({ key: z.string(), mode: z.enum(["add-repo", "diff-only"]) }),
+  input: z.object({ key: z.string(), mode: z.enum(["add-repo", "diff-only", "start"]), notes: z.string().optional() }),
   output: z.object({ started: z.boolean(), message: z.string() }),
 });
 
