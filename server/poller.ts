@@ -14,7 +14,7 @@ import {
 import { run, tryRun } from "./exec";
 import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
 import { refreshBabysat } from "./babysit";
-import { localRepoRoot } from "./projects";
+import { worktreeRepoRoot } from "./projects";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { rereviewPrompt, requestedReviewPrompt } from "./prompts";
 import { getPaseo } from "./runtime";
@@ -51,7 +51,7 @@ async function launchReviewer(
 ): Promise<{ agentId: string; workspaceId?: string }> {
   const profile = await findProfile(paseo, REVIEWER_PROFILE);
   if (!profile) throw new Error(`No agent profile named "${REVIEWER_PROFILE}".`);
-  const root = await localRepoRoot(paseo, repo);
+  const root = await worktreeRepoRoot(paseo, repo);
   if (root) {
     const workspace = await paseo.workspaces.create({
       title: `Review ${repo.split("/")[1]}#${number}`,

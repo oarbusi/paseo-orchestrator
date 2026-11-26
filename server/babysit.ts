@@ -1,5 +1,5 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { IMPLEMENTER_PROFILE, MAX_CI_FIX_ATTEMPTS, META } from "./config";
+import { IMPLEMENTER_PROFILE, MAX_CI_FIX_ATTEMPTS, META, worktreesAllowed } from "./config";
 import { run } from "./exec";
 import { prStatus, unaddressedCount, viewerLogin, type PrStatus } from "./github";
 import { notify } from "./notify";
@@ -110,6 +110,7 @@ export async function adoptPr(paseo: PaseoApi, rawUrl: string): Promise<{ starte
   const author = JSON.parse(await run("gh", ["pr", "view", url, "--json", "author"])) as { author: { login: string } };
   if (author.author.login !== (await viewerLogin())) return { started: false, message: "Only your own PRs can be babysat." };
 
+  if (!worktreesAllowed(repo)) return { started: false, message: `${repo} is excluded from worktrees (too large), so it can't be babysat.` };
   const root = await localRepoRoot(paseo, repo);
   if (!root) return { started: false, message: `${repo} is not a local Paseo project. Add it in Paseo first.` };
   const profile = await findProfile(paseo, IMPLEMENTER_PROFILE);
@@ -148,13 +149,18 @@ export async function babysitCandidates(paseo: PaseoApi) {
   for (const pr of prs) {
     const repo = pr.repository.nameWithOwner;
     if (!roots.has(repo)) roots.set(repo, (await localRepoRoot(paseo, repo)) !== null);
+    const blockedReason = !worktreesAllowed(repo)
+      ? "Excluded from worktrees (repo too large), so it can't be babysat."
+      : !roots.get(repo)
+        ? "Repo is not a local Paseo project; add it in Paseo to babysit."
+        : null;
     let babysitterId: string | null = null;
     const entry = Object.values(babysat).find((b) => b.url === pr.url && b.state === "OPEN");
     if (entry) {
       const alive = await paseo.agents.ref(entry.agentId).refresh().catch(() => null);
       if (alive && !alive.agent.archivedAt) babysitterId = entry.agentId;
     }
-    items.push({ url: pr.url, repo, number: pr.number, title: pr.title, isDraft: pr.isDraft, babysitterId, local: roots.get(repo)! });
+    items.push({ url: pr.url, repo, number: pr.number, title: pr.title, isDraft: pr.isDraft, babysitterId, blockedReason });
   }
   return { items };
 }
