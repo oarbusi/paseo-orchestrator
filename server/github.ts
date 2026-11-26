@@ -15,6 +15,8 @@ export interface PrStatus {
   isDraft: boolean;
   headSha: string;
   ci: CiState;
+  /** True while any check is still queued or running (CI can already be FAILURE while others run). */
+  ciRunning: boolean;
 }
 
 interface RollupItem {
@@ -39,6 +41,14 @@ export function rollupCi(items: RollupItem[] | null | undefined): CiState {
   return pending ? "PENDING" : "SUCCESS";
 }
 
+export function rollupRunning(items: RollupItem[] | null | undefined): boolean {
+  return (items ?? []).some((item) => {
+    const value = (item.conclusion || item.state || "").toUpperCase();
+    const status = (item.status || "").toUpperCase();
+    return (item.__typename === "CheckRun" && status !== "COMPLETED") || ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"].includes(value);
+  });
+}
+
 const FIELDS = "url,number,title,state,isDraft,headRefOid,statusCheckRollup,headRepository";
 
 function toStatus(view: {
@@ -60,6 +70,7 @@ function toStatus(view: {
     isDraft: view.isDraft,
     headSha: view.headRefOid,
     ci: rollupCi(view.statusCheckRollup),
+    ciRunning: rollupRunning(view.statusCheckRollup),
   };
 }
 

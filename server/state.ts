@@ -54,6 +54,8 @@ export interface BabysatEntry {
   ciLimitNotified?: boolean;
   closedNotified?: boolean;
   updatedAt: string;
+  /** When CI was first seen failing on a commit; used to wait for the run to finish (capped). */
+  ciFailingSince?: { sha: string; at: string };
   /** Actionable triggers already delivered to the agent (e.g. "ci:<sha>", "c:<comment id>", "ready:<sha>"). */
   woken?: string[];
   /** Triggers waiting for the quiet period to end before one batched wake-up. */
