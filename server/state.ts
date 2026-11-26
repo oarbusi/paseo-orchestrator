@@ -12,6 +12,8 @@ export interface ReviewedEntry {
   suggestedAction?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   summary?: string;
   seenAt?: string;
+  /** Set while no reviewer was started because the repo is not a Paseo project; agentId is "". */
+  pending?: "not-in-paseo";
   /** Workspace the plugin created for this review (worktree), archived on merge/close. */
   workspaceId?: string;
   /** Set once the PR closed and the reviewer + workspace were archived. */

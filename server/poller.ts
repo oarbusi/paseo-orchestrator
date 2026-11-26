@@ -10,11 +10,13 @@ import {
   POLL_INTERVAL_MS,
   REVIEWER_PROFILE,
   isBotAuthor,
+  worktreesAllowed,
 } from "./config";
 import { run, tryRun } from "./exec";
 import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
 import { refreshBabysat } from "./babysit";
-import { worktreeRepoRoot } from "./projects";
+import { addRepoToPaseo, localRepoRoot, worktreeRepoRoot } from "./projects";
+import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { rereviewPrompt, requestedReviewPrompt } from "./prompts";
 import { getPaseo } from "./runtime";
@@ -48,10 +50,11 @@ async function launchReviewer(
   repo: string,
   number: number,
   prompt: (localCheckout: boolean) => string,
+  options: { diffOnly?: boolean } = {},
 ): Promise<{ agentId: string; workspaceId?: string }> {
   const profile = await findProfile(paseo, REVIEWER_PROFILE);
   if (!profile) throw new Error(`No agent profile named "${REVIEWER_PROFILE}".`);
-  const root = await worktreeRepoRoot(paseo, repo);
+  const root = options.diffOnly ? null : await worktreeRepoRoot(paseo, repo);
   if (root) {
     const workspace = await paseo.workspaces.create({
       title: `Review ${repo.split("/")[1]}#${number}`,
@@ -69,8 +72,24 @@ async function launchReviewer(
   return { agentId: agent.id };
 }
 
-async function startRequestedReview(paseo: PaseoApi, pr: SearchResult): Promise<void> {
-  const repo = pr.repository.nameWithOwner;
+export interface RequestedPr {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+}
+
+function toRequested(pr: SearchResult): RequestedPr {
+  return { repo: pr.repository.nameWithOwner, number: pr.number, title: pr.title, url: pr.url, author: pr.author.login };
+}
+
+export async function startRequestedReview(
+  paseo: PaseoApi,
+  pr: RequestedPr,
+  options: { diffOnly?: boolean } = {},
+): Promise<void> {
+  const repo = pr.repo;
   const view = JSON.parse(await run("gh", ["pr", "view", pr.url, "--json", "body,headRefOid"])) as {
     body: string;
     headRefOid: string;
@@ -82,13 +101,14 @@ async function startRequestedReview(paseo: PaseoApi, pr: SearchResult): Promise<
       repo,
       number: pr.number,
       title: pr.title,
-      author: pr.author.login,
+      author: pr.author,
       url: pr.url,
       body: view.body ?? "",
       diff: truncated ? "" : diff,
       truncated,
       localCheckout,
     }),
+    options,
   );
   await updateState((state) => {
     state.reviewed[`${repo}#${pr.number}`] = {
@@ -97,7 +117,7 @@ async function startRequestedReview(paseo: PaseoApi, pr: SearchResult): Promise<
       workspaceId,
       at: new Date().toISOString(),
       title: pr.title,
-      author: pr.author.login,
+      author: pr.author,
       url: pr.url,
       reviewCount: 1,
     };
@@ -167,8 +187,50 @@ async function startReReview(
   return true;
 }
 
+/** No reviewer is started; the PR reviews page offers "Add to Paseo & review" or "Review diff only". */
+async function recordNotInPaseo(pr: SearchResult): Promise<void> {
+  const repo = pr.repository.nameWithOwner;
+  const key = `${repo}#${pr.number}`;
+  await updateState((state) => {
+    state.reviewed[key] = {
+      headSha: null,
+      agentId: "",
+      pending: "not-in-paseo",
+      at: new Date().toISOString(),
+      title: pr.title,
+      author: pr.author.login,
+      url: pr.url,
+      reviewCount: 0,
+    };
+  });
+  await notify("Review requested (repo not in Paseo)", `${key}: ${pr.title}`, `pending:${key}`);
+  console.log(`[poller] ${key} waiting: ${repo} is not a Paseo project`);
+}
+
+/** Starts the review for a PR that was waiting because its repo was not in Paseo. */
+export async function startPendingReview(
+  paseo: PaseoApi,
+  key: string,
+  mode: "add-repo" | "diff-only",
+): Promise<{ started: boolean; message: string }> {
+  const entry = (await loadState()).reviewed[key];
+  if (!entry?.pending) return { started: false, message: "This review is not waiting." };
+  const [repo, num] = key.split("#");
+  if (mode === "add-repo") await addRepoToPaseo(paseo, repo);
+  await startRequestedReview(
+    paseo,
+    { repo, number: Number(num), title: entry.title ?? key, url: entry.url ?? `https://github.com/${repo}/pull/${num}`, author: entry.author ?? "unknown" },
+    { diffOnly: mode === "diff-only" },
+  );
+  return { started: true, message: mode === "add-repo" ? `Added ${repo} to Paseo and started the review.` : "Started a diff-only review." };
+}
+
 /** Archive the reviewer and its plugin-created worktree once the PR is merged or closed. */
 async function cleanupClosed(paseo: PaseoApi, key: string, entry: ReviewedEntry): Promise<void> {
+  if (entry.pending) {
+    await updateEntry(key, { cleanedAt: new Date().toISOString() });
+    return;
+  }
   const ref = paseo.agents.ref(entry.agentId);
   const snapshot = await ref.refresh().catch(() => null);
   const agent = snapshot?.agent;
@@ -204,10 +266,17 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
 
     let started = 0;
     let rereviewed = 0;
+    let waiting = 0;
     const fresh = human.filter((pr) => !state.reviewed[`${pr.repository.nameWithOwner}#${pr.number}`]);
     for (const pr of fresh.slice(0, MAX_REVIEWS_PER_POLL)) {
       try {
-        await startRequestedReview(paseo, pr);
+        const repo = pr.repository.nameWithOwner;
+        if (worktreesAllowed(repo) && !(await localRepoRoot(paseo, repo))) {
+          await recordNotInPaseo(pr);
+          waiting += 1;
+          continue;
+        }
+        await startRequestedReview(paseo, toRequested(pr));
         started += 1;
       } catch (error) {
         console.error(`[poller] ${pr.url}:`, error);
@@ -218,7 +287,7 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
     for (const pr of human) {
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
       const entry = state.reviewed[key];
-      if (!entry || fresh.includes(pr)) continue;
+      if (!entry || entry.pending || fresh.includes(pr)) continue;
       const status = await prStatus({ url: pr.url });
       if (!status || !entry.headSha || status.headSha === entry.headSha) continue;
       try {
@@ -241,7 +310,7 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
 
     await refreshBabysat(paseo).catch((error) => console.error("[poller] babysat refresh:", error));
 
-    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed.`;
+    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting (repo not in Paseo).`;
     console.log(`[poller] ${message}`);
     return { started: started + rereviewed, message };
   } catch (error) {
