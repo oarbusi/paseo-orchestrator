@@ -10,6 +10,8 @@ PR reviews screen (sidebar): new, open and all reviews with the suggested action
 
 Worktrees: untracked symlinks in the main checkout's `.claude/` (such as `skills -> ../.agents/skills`) are recreated in every new worktree so agents get the repo's skills.
 
+Non-epic page (sidebar, ⌘K, `/non-epic`): "Triage non-epic" pulls the top 10 tickets of the board's Ready for Work column through the non-epic quick filter, in board rank order, skipping tickets assigned to someone else. Each new or changed ticket gets a read-only Researcher agent (background, parallel) that classifies it as quick win, medium, needs detail or non-coding, with a summary, approach and open questions. "Start" assigns the ticket to you, moves it to In Progress, and creates a worktree on a branch named after the ticket with an Implementer (or, for "needs detail", a Planner that hands off to an Implementer after you confirm). Jira access uses a Personal Access Token in the macOS Keychain (`paseo-jira`). Components map to repos in `server/config.ts`.
+
 Notifications (macOS): review ready, draft ready, implementer needs you, implementer waiting for permission, CI fix limit, watched PR merged or closed.
 
 Command Center: "Orchestrator: run automated review now" (agent) and "Orchestrator: check review-requested PRs now".
