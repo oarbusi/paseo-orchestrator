@@ -8,6 +8,8 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
 
 const QUERY_KEY = ["orchestrator", "reviews"];
+/** GitHub's merged-PR purple; readable on both light and dark surfaces. */
+const MERGED_PURPLE = "#8957e5";
 const REFRESH_MS = 60_000;
 
 export function useReviews() {
@@ -160,7 +162,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               key={f}
               theme={theme}
               primary={filter === f}
-              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open on GitHub" : "All (incl. merged)"}
+              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open on GitHub" : "All"}
               onPress={() => setFilter(f)}
             />
           ))}
@@ -188,13 +190,17 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
 
       {items.map((item) => {
         const v = verdict(item, theme);
+        const merged = item.prState === "MERGED";
+        const closed = item.prState === "CLOSED";
         return (
           <View
             key={item.key}
             style={{
               backgroundColor: theme.colors.surface1,
               borderWidth: 1,
-              borderColor: item.seen ? theme.colors.border : theme.colors.accent,
+              borderColor: merged ? MERGED_PURPLE : !item.seen && !closed ? theme.colors.accent : theme.colors.border,
+              borderLeftWidth: merged ? 4 : 1,
+              opacity: closed ? 0.7 : 1,
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
               gap: 8,
@@ -204,7 +210,6 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={muted}>
                   {item.repo}#{item.number}
-                  {item.prState !== "OPEN" ? ` · ${item.prState.toLowerCase()}` : ""}
                 </Text>
                 <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
                 <Text style={muted}>
@@ -212,7 +217,11 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                   {item.myAction ? ` · ${MY_ACTION_LABEL[item.myAction]}` : ""}
                 </Text>
               </View>
-              <Chip label={v.label} color={v.color} theme={theme} />
+              <View style={{ gap: 4, alignItems: "flex-end" }}>
+                {merged ? <Chip label="Merged" color={MERGED_PURPLE} theme={theme} /> : null}
+                {closed ? <Chip label="Closed" color={theme.colors.foregroundMuted} theme={theme} /> : null}
+                <Chip label={v.label} color={v.color} theme={theme} />
+              </View>
             </View>
             {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
             {item.reviewState === "not-in-paseo" ? (
