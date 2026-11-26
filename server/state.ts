@@ -61,6 +61,9 @@ export type Effort = "quick" | "medium" | "needs-detail" | "non-coding";
 export interface TicketTriage {
   state: "pending" | "running" | "done" | "failed";
   agentId?: string;
+  /** Temporary triage worktree (on the ticket's branch) and its repo root, removed when triage ends. */
+  workspaceId?: string;
+  root?: string;
   effort?: Effort;
   confidence?: "low" | "medium" | "high";
   repo?: string | null;
@@ -98,8 +101,6 @@ export interface NonEpicState {
   /** Keys in board rank order from the latest run. */
   order: string[];
   tickets: Record<string, TicketEntry>;
-  /** Triage worktree per repo ("owner/name" → workspace id), reused across runs. */
-  triageWorkspaces: Record<string, string>;
 }
 
 export interface PollerState {
@@ -112,7 +113,7 @@ export interface PollerState {
   nonEpic: NonEpicState;
 }
 
-const EMPTY_NON_EPIC: NonEpicState = { status: "idle", order: [], tickets: {}, triageWorkspaces: {} };
+const EMPTY_NON_EPIC: NonEpicState = { status: "idle", order: [], tickets: {} };
 
 export async function loadState(): Promise<PollerState> {
   try {
