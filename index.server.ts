@@ -4,12 +4,15 @@ import { registerReviewLoop, reviewNow } from "./server/review-loop";
 import { setPaseo } from "./server/runtime";
 import { installScripts } from "./server/scripts";
 import { listReviews, markSeen } from "./server/reviews";
-import { listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { draftReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { startDraft } from "./server/drafts";
+import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
 
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
-  const removers = registerReviewLoop(server);
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server)];
+  void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
 
   server.handle(reviewNowRpc, ({ agentId }, { paseo }) => reviewNow(paseo, agentId));
@@ -20,6 +23,10 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(listReviewsRpc, (_input, { paseo }) => listReviews(paseo));
   server.handle(markSeenRpc, ({ keys, seen }) => markSeen(keys, seen));
+  server.handle(draftReviewRpc, ({ key }, { paseo }) => {
+    setPaseo(paseo);
+    return startDraft(paseo, key);
+  });
 
   return () => {
     stopPoller();

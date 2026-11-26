@@ -12,20 +12,75 @@ export interface ReviewedEntry {
   suggestedAction?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   summary?: string;
   seenAt?: string;
+  /** Workspace the plugin created for this review (worktree), archived on merge/close. */
+  workspaceId?: string;
+  /** Set once the PR closed and the reviewer + workspace were archived. */
+  cleanedAt?: string;
+  /** Number of reviews run for this PR (1 = initial). */
+  reviewCount?: number;
+  /** The user's own latest submitted review state on GitHub, for calibration. */
+  myAction?: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED";
+  /** Draft (pending) GitHub review created from the findings. */
+  draft?: { state: "drafting" | "drafted" | "failed"; url?: string; message?: string; at: string };
+}
+
+/** A PR opened by an implementer agent and watched by it. */
+export interface BabysatEntry {
+  agentId: string;
+  workspaceId: string | null;
+  url: string;
+  repo: string;
+  number: number;
+  title: string;
+  state: "OPEN" | "MERGED" | "CLOSED" | "UNKNOWN";
+  isDraft: boolean;
+  ci: "SUCCESS" | "FAILURE" | "PENDING" | "NONE";
+  headSha: string;
+  unaddressed: number | null;
+  /** Consecutive pushes made while checks were failing. */
+  ciFixAttempts: number;
+  ciLimitNotified?: boolean;
+  closedNotified?: boolean;
+  updatedAt: string;
 }
 
 export interface PollerState {
   /** Keyed by "owner/repo#number". */
   reviewed: Record<string, ReviewedEntry>;
+  /** Keyed by implementer agent id. */
+  babysat: Record<string, BabysatEntry>;
 }
 
 export async function loadState(): Promise<PollerState> {
   try {
     const parsed = JSON.parse(await readFile(STATE_FILE, "utf8")) as Partial<PollerState>;
-    return { reviewed: parsed.reviewed ?? {} };
+    return { reviewed: parsed.reviewed ?? {}, babysat: parsed.babysat ?? {} };
   } catch {
-    return { reviewed: {} };
+    return { reviewed: {}, babysat: {} };
   }
+}
+
+/** Serialize read-modify-write cycles within this process. */
+let queue: Promise<unknown> = Promise.resolve();
+
+export function updateState<T>(mutate: (state: PollerState) => T | Promise<T>): Promise<T> {
+  const next = queue.then(async () => {
+    const state = await loadState();
+    const result = await mutate(state);
+    await saveState(state);
+    return result;
+  });
+  queue = next.catch(() => undefined);
+  return next;
+}
+
+export async function updateEntry(key: string, patch: Partial<ReviewedEntry> | ((e: ReviewedEntry) => void)): Promise<void> {
+  await updateState((state) => {
+    const entry = state.reviewed[key];
+    if (!entry) return;
+    if (typeof patch === "function") patch(entry);
+    else Object.assign(entry, patch);
+  });
 }
 
 export async function saveState(state: PollerState): Promise<void> {

@@ -12,6 +12,9 @@ export const REVIEWER_PROFILE = "Reviewer";
 /** Automated review rounds before the loop stops and waits for a human. */
 export const MAX_REVIEW_ROUNDS = 2;
 
+/** Consecutive pushes while CI is failing before a babysitter is told to stop and ask. */
+export const MAX_CI_FIX_ATTEMPTS = 3;
+
 /** Diff characters embedded in a reviewer prompt; larger diffs get a stat + file list instead. */
 export const MAX_DIFF_CHARS = 150_000;
 

@@ -1,8 +1,10 @@
 import type { PaseoApi } from "@getpaseo/client";
-import type { ReviewItem } from "../shared/contracts";
+import type { RpcOutput } from "@getpaseo/plugin";
+import type { ReviewItem, listReviewsRpc } from "../shared/contracts";
 import { run } from "./exec";
 import { setPaseo } from "./runtime";
-import { loadState, saveState, type ReviewedEntry } from "./state";
+import { listBabysat } from "./babysit";
+import { loadState, updateState, type ReviewedEntry } from "./state";
 
 const PR_STATE_TTL_MS = 10 * 60 * 1000;
 const prCache = new Map<string, { at: number; state: ReviewItem["prState"]; title: string; author: string; url: string }>();
@@ -31,8 +33,8 @@ async function prInfo(key: string, entry: ReviewedEntry) {
 }
 
 /**
- * The review is the reviewer's first turn; later turns may be the user's follow-up questions.
- * Returns the text of the earliest turn that contains a suggested action.
+ * Later turns may be the user's follow-up questions or a draft request, so return the text of the
+ * most recent turn that contains a suggested action (a re-review supersedes the first review).
  */
 async function reviewText(paseo: PaseoApi, agentId: string): Promise<string | null> {
   const page = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1000 });
@@ -42,8 +44,9 @@ async function reviewText(paseo: PaseoApi, agentId: string): Promise<string | nu
     if (item.type === "user_message") turns.set(key, "");
     else if (item.type === "assistant_message") turns.set(key, (turns.get(key) ?? "") + item.text);
   }
-  for (const text of turns.values()) if (ACTION_RE.test(text)) return text;
-  return null;
+  let latest: string | null = null;
+  for (const text of turns.values()) if (ACTION_RE.test(text)) latest = text;
+  return latest;
 }
 
 const ACTION_RE = /SUGGESTED ACTION:\s*\**\s*(APPROVE|REQUEST_CHANGES|COMMENT)/i;
@@ -70,7 +73,7 @@ function parseAction(text: string): ReviewedEntry["suggestedAction"] | undefined
   return match ? (match[1].toUpperCase() as ReviewedEntry["suggestedAction"]) : undefined;
 }
 
-export async function listReviews(paseo: PaseoApi): Promise<{ items: ReviewItem[]; unseen: number }> {
+export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof listReviewsRpc>> {
   setPaseo(paseo);
   const state = await loadState();
   /** Field updates to persist; merged into a fresh read so concurrent poller writes survive. */
@@ -134,30 +137,53 @@ export async function listReviews(paseo: PaseoApi): Promise<{ items: ReviewItem[
         prState: info.state,
         // Archiving the reviewer session counts as done.
         seen: Boolean(entry.seenAt) || reviewState === "archived",
+        reviewCount: entry.reviewCount ?? 1,
+        myAction: entry.myAction ?? null,
+        draft: entry.draft ? { state: entry.draft.state, url: entry.draft.url ?? null, message: entry.draft.message ?? null } : null,
       };
     }),
   );
 
   if (updates.size) {
-    const fresh = await loadState();
-    for (const [key, patch] of updates) {
-      if (fresh.reviewed[key]) Object.assign(fresh.reviewed[key], patch);
-    }
-    await saveState(fresh);
+    await updateState((fresh) => {
+      for (const [key, patch] of updates) {
+        if (fresh.reviewed[key]) Object.assign(fresh.reviewed[key], patch);
+      }
+    });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
   const unseen = items.filter((i) => !i.seen && i.prState === "OPEN").length;
-  return { items, unseen };
+  const mapping: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
+  const compared = items.filter((i) => i.suggestedAction && i.myAction);
+  const agreement = {
+    compared: compared.length,
+    agreed: compared.filter((i) => mapping[i.suggestedAction!] === i.myAction).length,
+  };
+  const babysat = (await listBabysat()).map((b) => ({
+    agentId: b.agentId,
+    url: b.url,
+    repo: b.repo,
+    number: b.number,
+    title: b.title,
+    state: b.state,
+    isDraft: b.isDraft,
+    ci: b.ci,
+    unaddressed: b.unaddressed,
+    ciFixAttempts: b.ciFixAttempts,
+    ciLimitReached: Boolean(b.ciLimitNotified),
+    updatedAt: b.updatedAt,
+  }));
+  return { items, unseen, agreement, babysat };
 }
 
 export async function markSeen(keys: string[], seen: boolean): Promise<{ ok: boolean }> {
-  const state = await loadState();
-  for (const key of keys) {
-    const entry = state.reviewed[key];
-    if (!entry) continue;
-    if (seen) entry.seenAt = entry.seenAt ?? new Date().toISOString();
-    else delete entry.seenAt;
-  }
-  await saveState(state);
+  await updateState((state) => {
+    for (const key of keys) {
+      const entry = state.reviewed[key];
+      if (!entry) continue;
+      if (seen) entry.seenAt = entry.seenAt ?? new Date().toISOString();
+      else delete entry.seenAt;
+    }
+  });
   return { ok: true };
 }

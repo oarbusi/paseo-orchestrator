@@ -13,10 +13,12 @@ import {
   reviewerInstructions,
 } from "./prompts";
 import { setPaseo } from "./runtime";
+import { trackImplementerPr } from "./babysit";
+import { notify } from "./notify";
 
 type Stage = "implementing" | "reviewing" | "approved" | "needs-human";
 
-interface ImplementerMeta {
+export interface ImplementerMeta {
   role: "implementer";
   stage?: Stage;
   rounds?: number;
@@ -29,18 +31,20 @@ interface ReviewerMeta {
   kind: "loop" | "requested";
   implementerId?: string;
   round?: number;
+  /** "owner/repo#number" for requested reviews. */
+  prKey?: string;
 }
 
 type OrchestratorMeta = ImplementerMeta | ReviewerMeta;
 
-function readMeta(metadata: Record<string, JsonValue> | null | undefined): OrchestratorMeta | null {
+export function readMeta(metadata: Record<string, JsonValue> | null | undefined): OrchestratorMeta | null {
   const value = metadata?.[META];
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const role = (value as Record<string, unknown>).role;
   return role === "implementer" || role === "reviewer" ? (value as unknown as OrchestratorMeta) : null;
 }
 
-function toJson(meta: OrchestratorMeta): Record<string, JsonValue> {
+export function toJson(meta: OrchestratorMeta): Record<string, JsonValue> {
   return { [META]: JSON.parse(JSON.stringify(meta)) as JsonValue };
 }
 
@@ -146,11 +150,25 @@ async function onReviewerDone(
   } else {
     stage = "needs-human";
     message = limitMessage(review);
+    await notify("Implementer needs you", `${snapshot?.agent.title ?? meta.implementerId}: review still requests changes after ${MAX_REVIEW_ROUNDS} rounds.`);
   }
   await implRef.setMetadata(toJson({ ...implMeta, stage }));
   await sendToAgent(paseo, meta.implementerId, message);
   await paseo.agents.ref(reviewer.id).archive();
   console.log(`[review-loop] implementer ${meta.implementerId} → ${stage}`);
+}
+
+async function notifyRequestedReview(
+  paseo: PaseoApi,
+  agent: PluginHookAgent,
+  meta: ReviewerMeta,
+  turnId: string | null,
+): Promise<void> {
+  const text = await finalAssistantText(paseo, agent.id, turnId);
+  const action = /SUGGESTED ACTION:\s*\**\s*(APPROVE|REQUEST_CHANGES|COMMENT)/i.exec(text)?.[1];
+  if (!action) return; // A follow-up answer or a draft request, not a review.
+  const label = meta.prKey ?? agent.title ?? "PR";
+  await notify("PR review ready", `${label}: suggests ${action.toLowerCase().replace("_", " ")}`, `review:${agent.id}:${turnId}`);
 }
 
 export function registerReviewLoop(server: PluginServerContext): Array<() => void> {
@@ -195,11 +213,20 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
       if (!meta || event.agent.background) return;
       try {
         if (meta.role === "reviewer") {
+          if (meta.kind === "requested") {
+            if (event.outcome.kind === "completed") await notifyRequestedReview(paseo, event.agent, meta, event.turnId);
+            return;
+          }
           await onReviewerDone(paseo, event.agent, meta, event.turnId, event.outcome.kind === "completed");
           return;
         }
         if (event.outcome.kind !== "completed") return;
-        if ((meta.stage ?? "implementing") !== "implementing") return;
+        const stage = meta.stage ?? "implementing";
+        if (stage === "approved") {
+          await trackImplementerPr(paseo, event.agent);
+          return;
+        }
+        if (stage !== "implementing") return;
         await startLoopReview(paseo, event.agent, meta);
       } catch (error) {
         console.error(`[review-loop] ${event.agent.id}:`, error);
@@ -209,6 +236,10 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
     // Reviewers are read-only: refuse plan prompts and anything but read-only git/gh commands.
     server.addHook("agent.permission.before", async (event, { paseo }) => {
       const meta = readMeta(event.agent.metadata);
+      if (meta?.role === "implementer") {
+        await notify("Implementer waiting for permission", `${event.agent.title ?? event.agent.id}: ${event.request.title ?? event.request.name}`, `perm:${event.agent.id}`);
+        return;
+      }
       if (meta?.role !== "reviewer") return;
       const ref = paseo.agents.ref(event.agent.id);
       const req = event.request;

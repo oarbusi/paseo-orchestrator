@@ -1,0 +1,183 @@
+import { spawn } from "node:child_process";
+import { EXEC_ENV } from "./config";
+import { run, tryRun } from "./exec";
+import { PR_UNADDRESSED } from "./scripts";
+
+export type CiState = "SUCCESS" | "FAILURE" | "PENDING" | "NONE";
+export type PrState = "OPEN" | "MERGED" | "CLOSED" | "UNKNOWN";
+
+export interface PrStatus {
+  url: string;
+  number: number;
+  repo: string;
+  title: string;
+  state: PrState;
+  isDraft: boolean;
+  headSha: string;
+  ci: CiState;
+}
+
+interface RollupItem {
+  __typename?: string;
+  status?: string;
+  conclusion?: string;
+  state?: string;
+}
+
+export function rollupCi(items: RollupItem[] | null | undefined): CiState {
+  if (!items?.length) return "NONE";
+  let pending = false;
+  for (const item of items) {
+    const value = (item.conclusion || item.state || "").toUpperCase();
+    const status = (item.status || "").toUpperCase();
+    if (["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(value)) {
+      return "FAILURE";
+    }
+    if (item.__typename === "CheckRun" && status !== "COMPLETED") pending = true;
+    if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"].includes(value)) pending = true;
+  }
+  return pending ? "PENDING" : "SUCCESS";
+}
+
+const FIELDS = "url,number,title,state,isDraft,headRefOid,statusCheckRollup,headRepository";
+
+function toStatus(view: {
+  url: string;
+  number: number;
+  title: string;
+  state: string;
+  isDraft: boolean;
+  headRefOid: string;
+  statusCheckRollup?: RollupItem[];
+}): PrStatus {
+  const match = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(view.url);
+  return {
+    url: view.url,
+    number: view.number,
+    repo: match?.[1] ?? "",
+    title: view.title,
+    state: (["OPEN", "MERGED", "CLOSED"].includes(view.state) ? view.state : "UNKNOWN") as PrState,
+    isDraft: view.isDraft,
+    headSha: view.headRefOid,
+    ci: rollupCi(view.statusCheckRollup),
+  };
+}
+
+/** PR by URL, or by the current branch when `cwd` is given instead. */
+export async function prStatus(target: { url: string } | { cwd: string }): Promise<PrStatus | null> {
+  const out =
+    "url" in target
+      ? await tryRun("gh", ["pr", "view", target.url, "--json", FIELDS])
+      : await tryRun("gh", ["pr", "view", "--json", FIELDS], target.cwd);
+  if (!out) return null;
+  return toStatus(JSON.parse(out));
+}
+
+export async function viewerLogin(): Promise<string> {
+  return (await run("gh", ["api", "user", "--jq", ".login"])).trim();
+}
+
+/** The viewer's latest submitted review state on a PR, e.g. APPROVED, CHANGES_REQUESTED, COMMENTED. */
+export async function myLatestReview(repo: string, number: number, me: string): Promise<string | null> {
+  const out = await tryRun("gh", [
+    "api", `repos/${repo}/pulls/${number}/reviews`, "--paginate",
+    "--jq", `[.[] | select(.user.login == "${me.replace(/"/g, "")}" and .state != "PENDING" and .state != "DISMISSED")] | last | .state // empty`,
+  ]);
+  const state = out?.trim().split("\n").filter(Boolean).pop();
+  return state || null;
+}
+
+export async function unaddressedCount(url: string): Promise<number | null> {
+  const out = await tryRun(PR_UNADDRESSED, [url]);
+  if (!out) return null;
+  const parsed = JSON.parse(out) as { threads: unknown[]; conversation: unknown[] };
+  return parsed.threads.length + parsed.conversation.length;
+}
+
+export async function prDiff(url: string): Promise<string> {
+  return run("gh", ["pr", "diff", url]);
+}
+
+/** Diff between two commits; null when GitHub can't compare them (e.g. after a force-push). */
+export async function compareDiff(repo: string, base: string, head: string): Promise<string | null> {
+  return tryRun("gh", ["api", "-H", "Accept: application/vnd.github.diff", `repos/${repo}/compare/${base}...${head}`]);
+}
+
+/** Lines of the new file version that appear in the diff, which GitHub accepts for inline comments. */
+export function commentableLines(diff: string): Map<string, Set<number>> {
+  const result = new Map<string, Set<number>>();
+  let file: string | null = null;
+  let line = 0;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("+++ ")) {
+      file = raw.startsWith("+++ b/") ? raw.slice(6) : null;
+      if (file && !result.has(file)) result.set(file, new Set());
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (!file || raw.startsWith("--- ") || raw.startsWith("diff --git")) continue;
+    if (raw.startsWith("+") || raw.startsWith(" ")) {
+      result.get(file)!.add(line);
+      line += 1;
+    }
+  }
+  return result;
+}
+
+export interface DraftComment {
+  path: string;
+  line: number;
+  body: string;
+}
+
+/**
+ * Creates a PENDING review: visible only to the viewer until they submit it on GitHub.
+ * Comments on lines outside the diff go into the review body instead.
+ */
+export async function createPendingReview(input: {
+  repo: string;
+  number: number;
+  headSha: string;
+  summary: string;
+  comments: DraftComment[];
+  diff: string;
+}): Promise<{ url: string; inline: number; inBody: number }> {
+  const lines = commentableLines(input.diff);
+  const inline = input.comments.filter((c) => lines.get(c.path)?.has(c.line));
+  const extra = input.comments.filter((c) => !lines.get(c.path)?.has(c.line));
+  const body = [
+    input.summary.trim(),
+    ...(extra.length ? ["", ...extra.map((c) => `- \`${c.path}:${c.line}\`: ${c.body}`)] : []),
+  ].join("\n");
+  const payload = JSON.stringify({
+    commit_id: input.headSha,
+    body,
+    comments: inline.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.body })),
+  });
+  const out = await runWithStdin("gh", ["api", "-X", "POST", `repos/${input.repo}/pulls/${input.number}/reviews`, "--input", "-"], payload);
+  const created = JSON.parse(out) as { html_url?: string };
+  return {
+    url: created.html_url ?? `https://github.com/${input.repo}/pull/${input.number}/files`,
+    inline: inline.length,
+    inBody: extra.length,
+  };
+}
+
+async function runWithStdin(cmd: string, args: string[], stdin: string): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(cmd, args, { env: EXEC_ENV });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0 ? resolvePromise(stdout) : reject(new Error(`${cmd} ${args.join(" ")} failed: ${stderr || stdout}`)),
+    );
+    child.stdin.end(stdin);
+  });
+}

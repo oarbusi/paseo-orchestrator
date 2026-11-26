@@ -1,4 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   FALLBACK_REVIEW_CWD,
   MAX_DIFF_CHARS,
@@ -9,11 +11,15 @@ import {
   REVIEWER_PROFILE,
   isBotAuthor,
 } from "./config";
-import { run } from "./exec";
+import { run, tryRun } from "./exec";
+import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
+import { refreshBabysat } from "./babysit";
 import { agentConfigFromProfile, findProfile } from "./profiles";
-import { requestedReviewPrompt } from "./prompts";
+import { rereviewPrompt, requestedReviewPrompt } from "./prompts";
 import { getPaseo } from "./runtime";
-import { loadState, saveState } from "./state";
+import { loadState, updateEntry, updateState, type ReviewedEntry } from "./state";
+
+const PASEO_WORKTREES = join(homedir(), ".paseo", "worktrees");
 
 interface SearchResult {
   number: number;
@@ -31,65 +37,151 @@ async function localRepoRoot(paseo: PaseoApi, nameWithOwner: string): Promise<st
   return match?.projectRootPath ?? null;
 }
 
-async function startRequestedReview(paseo: PaseoApi, pr: SearchResult, me: string): Promise<string> {
-  const repo = pr.repository.nameWithOwner;
-  const view = JSON.parse(
-    await run("gh", ["pr", "view", pr.url, "--json", "body,headRefOid"]),
-  ) as { body: string; headRefOid: string };
-  const diff = await run("gh", ["pr", "diff", pr.url]);
-  const truncated = diff.length > MAX_DIFF_CHARS;
-
-  const profile = await findProfile(paseo, REVIEWER_PROFILE);
-  if (!profile) throw new Error(`No agent profile named "${REVIEWER_PROFILE}".`);
-
-  const root = await localRepoRoot(paseo, repo);
-  const prompt = requestedReviewPrompt({
-    repo,
-    number: pr.number,
-    title: pr.title,
-    author: pr.author.login,
-    url: pr.url,
-    body: view.body ?? "",
-    diff: truncated ? "" : diff,
-    truncated,
-    localCheckout: root !== null,
-  });
-  const options = {
-    config: agentConfigFromProfile(profile),
-    title: `PR review: ${repo.split("/")[1]}#${pr.number}`.slice(0, 60),
+function reviewerOptions(profile: Awaited<ReturnType<typeof findProfile>>, repo: string, number: number, prompt: string) {
+  return {
+    config: agentConfigFromProfile(profile!),
+    title: `PR review: ${repo.split("/")[1]}#${number}`.slice(0, 60),
     prompt,
     labels: { role: "pr-reviewer" },
-    metadata: { [META]: { role: "reviewer", kind: "requested" } },
+    metadata: { [META]: { role: "reviewer", kind: "requested", prKey: `${repo}#${number}` } },
   };
+}
 
-  let agentId: string;
+/** Creates a worktree checkout of the PR when the repo is local; otherwise runs in the fallback dir. */
+async function launchReviewer(
+  paseo: PaseoApi,
+  repo: string,
+  number: number,
+  prompt: (localCheckout: boolean) => string,
+): Promise<{ agentId: string; workspaceId?: string }> {
+  const profile = await findProfile(paseo, REVIEWER_PROFILE);
+  if (!profile) throw new Error(`No agent profile named "${REVIEWER_PROFILE}".`);
+  const root = await localRepoRoot(paseo, repo);
   if (root) {
     const workspace = await paseo.workspaces.create({
-      title: `Review ${repo.split("/")[1]}#${pr.number}`,
+      title: `Review ${repo.split("/")[1]}#${number}`,
       source: {
         kind: "worktree",
         cwd: root,
         action: "checkout",
-        checkoutSource: { kind: "change_request", forge: "github", number: pr.number },
+        checkoutSource: { kind: "change_request", forge: "github", number },
       },
     });
-    agentId = (await workspace.agents.create(options)).id;
-  } else {
-    agentId = (await paseo.agents.create({ ...options, cwd: FALLBACK_REVIEW_CWD })).id;
+    const agent = await workspace.agents.create(reviewerOptions(profile, repo, number, prompt(true)));
+    return { agentId: agent.id, workspaceId: workspace.id };
   }
+  const agent = await paseo.agents.create({ ...reviewerOptions(profile, repo, number, prompt(false)), cwd: FALLBACK_REVIEW_CWD });
+  return { agentId: agent.id };
+}
 
-  const state = await loadState();
-  state.reviewed[`${repo}#${pr.number}`] = {
-    headSha: view.headRefOid,
-    agentId,
-    at: new Date().toISOString(),
-    title: pr.title,
-    author: pr.author.login,
-    url: pr.url,
+async function startRequestedReview(paseo: PaseoApi, pr: SearchResult): Promise<void> {
+  const repo = pr.repository.nameWithOwner;
+  const view = JSON.parse(await run("gh", ["pr", "view", pr.url, "--json", "body,headRefOid"])) as {
+    body: string;
+    headRefOid: string;
   };
-  await saveState(state);
-  console.log(`[poller] started reviewer ${agentId} for ${repo}#${pr.number} (requested of ${me})`);
-  return agentId;
+  const diff = await prDiff(pr.url);
+  const truncated = diff.length > MAX_DIFF_CHARS;
+  const { agentId, workspaceId } = await launchReviewer(paseo, repo, pr.number, (localCheckout) =>
+    requestedReviewPrompt({
+      repo,
+      number: pr.number,
+      title: pr.title,
+      author: pr.author.login,
+      url: pr.url,
+      body: view.body ?? "",
+      diff: truncated ? "" : diff,
+      truncated,
+      localCheckout,
+    }),
+  );
+  await updateState((state) => {
+    state.reviewed[`${repo}#${pr.number}`] = {
+      headSha: view.headRefOid,
+      agentId,
+      workspaceId,
+      at: new Date().toISOString(),
+      title: pr.title,
+      author: pr.author.login,
+      url: pr.url,
+      reviewCount: 1,
+    };
+  });
+  console.log(`[poller] started reviewer ${agentId} for ${repo}#${pr.number}`);
+}
+
+/** Fast-forwards a plugin-owned review worktree to the PR head, if it is clean. */
+async function syncReviewWorktree(cwd: string, number: number): Promise<boolean> {
+  if (!cwd.startsWith(PASEO_WORKTREES)) return false;
+  const dirty = await tryRun("git", ["status", "--porcelain"], cwd);
+  if (dirty === null || dirty.trim()) return false;
+  if ((await tryRun("git", ["fetch", "origin", `refs/pull/${number}/head`], cwd)) === null) return false;
+  return (await tryRun("git", ["reset", "--hard", "FETCH_HEAD"], cwd)) !== null;
+}
+
+/** The author pushed since the last review and the user is (again) a requested reviewer. */
+async function startReReview(
+  paseo: PaseoApi,
+  key: string,
+  entry: ReviewedEntry,
+  pr: SearchResult,
+  newSha: string,
+): Promise<boolean> {
+  const repo = pr.repository.nameWithOwner;
+  const incremental = entry.headSha ? await compareDiff(repo, entry.headSha, newSha) : null;
+  const diff = incremental ?? (await prDiff(pr.url));
+  const truncated = diff.length > MAX_DIFF_CHARS;
+  const round = (entry.reviewCount ?? 1) + 1;
+  const promptFor = (localCheckout: boolean) =>
+    rereviewPrompt({
+      repo,
+      number: pr.number,
+      url: pr.url,
+      oldSha: entry.headSha,
+      newSha,
+      incremental: incremental !== null,
+      diff: truncated ? "" : diff,
+      truncated,
+      localCheckout,
+      round,
+      previous: entry.summary ? `${entry.suggestedAction ?? ""}: ${entry.summary}` : null,
+    });
+
+  const ref = paseo.agents.ref(entry.agentId);
+  const snapshot = await ref.refresh().catch(() => null);
+  const agent = snapshot?.agent;
+  let agentId = entry.agentId;
+  let workspaceId = entry.workspaceId;
+  if (agent && (agent.status === "running" || agent.status === "initializing")) {
+    return false; // Still working on the previous round; next poll picks up the new head.
+  }
+  if (agent && !agent.archivedAt) {
+    const synced = await syncReviewWorktree(agent.cwd, pr.number);
+    await ref.send(promptFor(synced));
+  } else {
+    ({ agentId, workspaceId } = await launchReviewer(paseo, repo, pr.number, promptFor));
+  }
+  await updateEntry(key, (e) => {
+    Object.assign(e, { headSha: newSha, agentId, workspaceId, reviewCount: round, at: new Date().toISOString() });
+    delete e.suggestedAction;
+    delete e.summary;
+    delete e.seenAt;
+    delete e.draft;
+  });
+  console.log(`[poller] re-review ${round} for ${key} (${incremental ? "incremental" : "full"})`);
+  return true;
+}
+
+/** Archive the reviewer and its plugin-created worktree once the PR is merged or closed. */
+async function cleanupClosed(paseo: PaseoApi, key: string, entry: ReviewedEntry): Promise<void> {
+  const ref = paseo.agents.ref(entry.agentId);
+  const snapshot = await ref.refresh().catch(() => null);
+  const agent = snapshot?.agent;
+  if (agent && !agent.archivedAt) await ref.archive().catch(() => undefined);
+  const workspaceId = entry.workspaceId ?? (agent?.cwd?.startsWith(PASEO_WORKTREES) ? agent.workspaceId : undefined);
+  if (workspaceId) await paseo.workspaces.archive(workspaceId).catch((e) => console.error(`[poller] archive ${key}:`, e));
+  await updateEntry(key, { cleanedAt: new Date().toISOString() });
+  console.log(`[poller] cleaned up ${key}`);
 }
 
 let polling = false;
@@ -100,7 +192,7 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
   if (polling) return { started: 0, message: "A poll is already running." };
   polling = true;
   try {
-    const me = (await run("gh", ["api", "user", "--jq", ".login"])).trim();
+    const me = await viewerLogin();
     const results = JSON.parse(
       await run("gh", [
         "search", "prs",
@@ -110,26 +202,53 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
         "--limit", "100",
       ]),
     ) as SearchResult[];
-    const state = await loadState();
-    const fresh = results.filter(
-      (pr) =>
-        !pr.isDraft &&
-        pr.author.login !== me &&
-        !isBotAuthor(pr.author.login, pr.author.type) &&
-        !state.reviewed[`${pr.repository.nameWithOwner}#${pr.number}`],
+    const human = results.filter(
+      (pr) => !pr.isDraft && pr.author.login !== me && !isBotAuthor(pr.author.login, pr.author.type),
     );
+    const state = await loadState();
+
     let started = 0;
+    let rereviewed = 0;
+    const fresh = human.filter((pr) => !state.reviewed[`${pr.repository.nameWithOwner}#${pr.number}`]);
     for (const pr of fresh.slice(0, MAX_REVIEWS_PER_POLL)) {
       try {
-        await startRequestedReview(paseo, pr, me);
+        await startRequestedReview(paseo, pr);
         started += 1;
       } catch (error) {
         console.error(`[poller] ${pr.url}:`, error);
       }
     }
-    const message = `${results.length} requested, ${fresh.length} new from people, started ${started}.`;
+
+    // Still requested and new commits since the last review → re-review.
+    for (const pr of human) {
+      const key = `${pr.repository.nameWithOwner}#${pr.number}`;
+      const entry = state.reviewed[key];
+      if (!entry || fresh.includes(pr)) continue;
+      const status = await prStatus({ url: pr.url });
+      if (!status || !entry.headSha || status.headSha === entry.headSha) continue;
+      try {
+        if (await startReReview(paseo, key, entry, pr, status.headSha)) rereviewed += 1;
+      } catch (error) {
+        console.error(`[poller] re-review ${key}:`, error);
+      }
+    }
+
+    // Closed PRs → cleanup; open ones → record the user's own review for calibration.
+    for (const [key, entry] of Object.entries(state.reviewed)) {
+      if (entry.cleanedAt) continue;
+      const [repo, num] = key.split("#");
+      const status = await prStatus({ url: entry.url ?? `https://github.com/${repo}/pull/${num}` });
+      if (!status) continue;
+      const mine = await myLatestReview(repo, Number(num), me);
+      if (mine && mine !== entry.myAction) await updateEntry(key, { myAction: mine as ReviewedEntry["myAction"] });
+      if (status.state === "MERGED" || status.state === "CLOSED") await cleanupClosed(paseo, key, entry);
+    }
+
+    await refreshBabysat(paseo).catch((error) => console.error("[poller] babysat refresh:", error));
+
+    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed.`;
     console.log(`[poller] ${message}`);
-    return { started, message };
+    return { started: started + rereviewed, message };
   } catch (error) {
     console.error("[poller] failed:", error);
     return { started: 0, message: `Poll failed: ${(error as Error).message}` };

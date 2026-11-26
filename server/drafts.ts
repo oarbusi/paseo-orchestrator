@@ -1,0 +1,67 @@
+import type { PaseoApi } from "@getpaseo/client";
+import { createPendingReview, prDiff, prStatus, type DraftComment } from "./github";
+import { notify } from "./notify";
+import { draftReviewPrompt } from "./prompts";
+import { finalAssistantText } from "./review-loop";
+import { loadState, updateEntry } from "./state";
+
+const DRAFT_TIMEOUT_MS = 5 * 60 * 1000;
+
+function parseDraft(text: string): { summary: string; comments: DraftComment[] } {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text;
+  const start = fenced.indexOf("{");
+  const end = fenced.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("Reviewer did not return JSON.");
+  const parsed = JSON.parse(fenced.slice(start, end + 1)) as { summary?: unknown; comments?: unknown };
+  const comments = Array.isArray(parsed.comments)
+    ? parsed.comments
+        .filter(
+          (c): c is DraftComment =>
+            !!c && typeof c.path === "string" && Number.isInteger(c.line) && typeof c.body === "string" && c.body.trim() !== "",
+        )
+        .map((c) => ({ path: c.path.replace(/^\.?\//, ""), line: c.line, body: c.body.trim() }))
+    : [];
+  return { summary: typeof parsed.summary === "string" ? parsed.summary : "", comments };
+}
+
+async function runDraft(paseo: PaseoApi, key: string, agentId: string, url: string): Promise<void> {
+  const [repo, num] = key.split("#");
+  try {
+    const ref = paseo.agents.ref(agentId);
+    await ref.run(draftReviewPrompt(), { timeoutMs: DRAFT_TIMEOUT_MS });
+    const draft = parseDraft(await finalAssistantText(paseo, agentId, null));
+    if (!draft.summary && draft.comments.length === 0) throw new Error("Reviewer had nothing worth posting.");
+    const status = await prStatus({ url });
+    if (!status) throw new Error("Could not read the PR from GitHub.");
+    const result = await createPendingReview({
+      repo,
+      number: Number(num),
+      headSha: status.headSha,
+      summary: draft.summary,
+      comments: draft.comments,
+      diff: await prDiff(url),
+    });
+    const message = `${result.inline} inline comment(s)${result.inBody ? `, ${result.inBody} in the summary` : ""}. Edit and submit on GitHub.`;
+    await updateEntry(key, { draft: { state: "drafted", url: result.url, message, at: new Date().toISOString() } });
+    await notify("Draft review ready", `${key}: ${message}`, `draft:${key}`);
+  } catch (error) {
+    let message = (error as Error).message;
+    if (/one pending review/i.test(message)) message = "You already have a pending review on this PR. Submit or discard it on GitHub first.";
+    console.error(`[drafts] ${key}:`, error);
+    await updateEntry(key, { draft: { state: "failed", message: message.slice(0, 300), at: new Date().toISOString() } });
+  }
+}
+
+/** Starts drafting in the background; the PR reviews screen shows progress. */
+export async function startDraft(paseo: PaseoApi, key: string): Promise<{ started: boolean; message: string }> {
+  const entry = (await loadState()).reviewed[key];
+  if (!entry) return { started: false, message: "Unknown review." };
+  if (entry.draft?.state === "drafting") return { started: false, message: "Already drafting." };
+  const snapshot = await paseo.agents.ref(entry.agentId).refresh().catch(() => null);
+  if (!snapshot) return { started: false, message: "The reviewer session no longer exists." };
+  if (snapshot.agent.status === "running") return { started: false, message: "The reviewer is busy; try again when it is idle." };
+  const url = entry.url ?? `https://github.com/${key.replace("#", "/pull/")}`;
+  await updateEntry(key, { draft: { state: "drafting", at: new Date().toISOString() } });
+  void runDraft(paseo, key, entry.agentId, url);
+  return { started: true, message: "Drafting the GitHub review…" };
+}

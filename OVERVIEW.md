@@ -1,11 +1,17 @@
-Automates the review and PR steps around implementer agents.
+Automates the review and PR steps around implementer agents, and the reviews other people request from you.
 
 Review loop: an agent launched with the "Implementer" profile (or labeled `role=implementer`) is reviewed automatically after each turn that changes its diff against the base branch. A fresh agent using the "Reviewer" profile gets the diff inline and answers with findings and `VERDICT: LGTM` or `VERDICT: CHANGES_REQUESTED`. Findings go back to the implementer. After LGTM the implementer commits, pushes, opens a draft PR and subscribes to it. The loop stops after 2 rounds and waits for a human. Reviewers are read-only: plan prompts and anything but read-only git/gh commands are denied.
 
-PR babysitting: implementers get instructions to fix failing CI, answer unaddressed review comments (`Fixed in <sha>: <how>` or a reason), and mark the PR ready when checks pass. Helper scripts are written to `~/.paseo/paseo-orchestrator/bin`.
+PR babysitting: implementers fix failing CI, answer unaddressed review comments (`Fixed in <sha>: <how>` or a reason), and mark the PR ready when checks pass. After 3 pushes in a row without green checks the implementer is told to stop and you get a notification. Watched PRs show under "My PRs" with CI state and unaddressed comment count.
 
-Review requests: every 30 minutes the plugin runs `gh search prs --review-requested=@me`, skips drafts and bot/service-account authors, and starts a Reviewer agent for each new PR, in a worktree if the repo is a local Paseo project. Findings stay local. Handled PRs are recorded in `~/.paseo/paseo-orchestrator/state.json`.
+Review requests: every 30 minutes the plugin runs `gh search prs --review-requested=@me`, skips drafts and bot/service-account authors, and starts a Reviewer agent for each new PR, in a worktree if the repo is a local Paseo project. When the author pushes and you are still requested, the reviewer re-reviews only the new commits. When the PR is merged or closed, the reviewer and its worktree are archived. Findings stay local until you press "Draft on GitHub", which creates a pending review (visible only to you) with inline comments for you to edit and submit.
 
-Command Center: "Orchestrator: run automated review now" (agent) resets the round count and reviews the current diff. "Orchestrator: check review-requested PRs now" runs the poller.
+PR reviews screen (sidebar): new, open and all reviews with the suggested action, summary, your own GitHub verdict, and how often the reviewer agreed with you.
 
-Requires `gh` and `jq` on the daemon host, and agent profiles named "Implementer" and "Reviewer".
+Worktrees: untracked symlinks in the main checkout's `.claude/` (such as `skills -> ../.agents/skills`) are recreated in every new worktree so agents get the repo's skills.
+
+Notifications (macOS): review ready, draft ready, implementer needs you, implementer waiting for permission, CI fix limit, watched PR merged or closed.
+
+Command Center: "Orchestrator: run automated review now" (agent) and "Orchestrator: check review-requested PRs now".
+
+Requires `gh` and `jq` on the daemon host, and agent profiles named "Implementer" and "Reviewer". State and helper scripts live in `~/.paseo/paseo-orchestrator/`.

@@ -31,17 +31,49 @@ export const reviewItemSchema = z.object({
   summary: z.string().nullable(),
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
   seen: z.boolean(),
+  reviewCount: z.number(),
+  myAction: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]).nullable(),
+  draft: z
+    .object({ state: z.enum(["drafting", "drafted", "failed"]), url: z.string().nullable(), message: z.string().nullable() })
+    .nullable(),
 });
 export type ReviewItem = z.infer<typeof reviewItemSchema>;
+
+export const babysatItemSchema = z.object({
+  agentId: z.string(),
+  url: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  state: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
+  isDraft: z.boolean(),
+  ci: z.enum(["SUCCESS", "FAILURE", "PENDING", "NONE"]),
+  unaddressed: z.number().nullable(),
+  ciFixAttempts: z.number(),
+  ciLimitReached: z.boolean(),
+  updatedAt: z.string(),
+});
+export type BabysatItem = z.infer<typeof babysatItemSchema>;
 
 export const listReviewsRpc = defineRpc({
   name: "orchestrator.reviews.list",
   input: z.object({}),
-  output: z.object({ items: z.array(reviewItemSchema), unseen: z.number() }),
+  output: z.object({
+    items: z.array(reviewItemSchema),
+    unseen: z.number(),
+    agreement: z.object({ compared: z.number(), agreed: z.number() }),
+    babysat: z.array(babysatItemSchema),
+  }),
 });
 
 export const markSeenRpc = defineRpc({
   name: "orchestrator.reviews.mark-seen",
   input: z.object({ keys: z.array(z.string()), seen: z.boolean() }),
   output: z.object({ ok: z.boolean() }),
+});
+
+export const draftReviewRpc = defineRpc({
+  name: "orchestrator.reviews.draft",
+  input: z.object({ key: z.string() }),
+  output: z.object({ started: z.boolean(), message: z.string() }),
 });

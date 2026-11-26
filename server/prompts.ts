@@ -16,6 +16,7 @@ After you open the draft PR and call subscribe_change_request with its URL, PR u
    Reply with \`${PR_REPLY} <url> <thread-id-or-comment-url> "<body>"\`. Push before replying so the SHA exists on the remote. Do not resolve threads; reviewers do that. If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
 3. When all checks pass and the PR is still a draft, run \`gh pr ready <url>\`.
 4. When the PR is merged or closed, stop.
+If you receive "CI fix limit reached", stop pushing CI fixes until the user says otherwise.
 Group related fixes into one commit per wake-up.`;
 }
 
@@ -107,4 +108,53 @@ export function limitMessage(review: string): string {
 ${review}
 
 Do not change code or open a PR yet. Summarize the outstanding findings for the user and say which you agree with. Wait for their decision.`;
+}
+
+export function rereviewPrompt(input: {
+  repo: string;
+  number: number;
+  url: string;
+  oldSha: string | null;
+  newSha: string;
+  incremental: boolean;
+  diff: string;
+  truncated: boolean;
+  localCheckout: boolean;
+  round: number;
+  previous: string | null;
+}): string {
+  const scope = input.incremental
+    ? `These are only the commits pushed since the last review (${input.oldSha?.slice(0, 7)}..${input.newSha.slice(0, 7)}).`
+    : "GitHub could not compare against the previously reviewed commit (likely a force-push), so this is the full PR diff.";
+  const diff = input.truncated
+    ? `The diff is too large to inline. Read it with \`gh pr diff ${input.url}\`.`
+    : `\`\`\`diff\n${input.diff}\`\`\``;
+  return `Re-review ${input.repo}#${input.number} (review ${input.round}): the author pushed new commits and the user is still a requested reviewer.
+${input.url}
+
+${scope} ${input.localCheckout ? "Your working directory is updated to the new head." : "There is no local checkout."}
+${input.previous ? `\nPrevious review: ${input.previous}\n` : ""}
+Focus on whether earlier findings were addressed and on problems the new commits introduce. Never post to GitHub.
+
+Reply in the same format as before: a short summary, numbered findings (severity, \`file:line\`, problem, suggested comment), and the last line exactly \`SUGGESTED ACTION: APPROVE\`, \`SUGGESTED ACTION: REQUEST_CHANGES\` or \`SUGGESTED ACTION: COMMENT\`.
+
+${diff}`;
+}
+
+export function draftReviewPrompt(): string {
+  return `The user wants to turn your latest review into a draft GitHub review that they will edit and submit themselves. Do not post anything.
+
+Reply with only a JSON object in a \`\`\`json code block, no other text:
+{
+  "summary": "Overall review comment in the user's voice, 1-3 sentences.",
+  "comments": [
+    { "path": "path/from/repo/root.go", "line": 123, "body": "Comment text in the user's voice." }
+  ]
+}
+
+Rules: include only findings worth posting (skip ones you would not raise yourself). "line" is a line number in the new version of the file that appears in the PR diff. Write each body as a concise, friendly review comment with the concrete suggestion. Questions are fine.`;
+}
+
+export function ciLimitMessage(url: string, attempts: number): string {
+  return `CI fix limit reached for ${url}: ${attempts} pushes in a row have not turned the checks green. Stop pushing CI fixes. Summarize for the user what is failing, what you tried, and whether you think the failure is caused by this change or by the environment (flaky tests, quotas, infrastructure). Keep answering review comments as usual, but do not push further CI fixes until the user tells you to continue.`;
 }

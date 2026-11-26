@@ -5,7 +5,7 @@ import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { listReviewsRpc, markSeenRpc, pollNowRpc, type ReviewItem } from "../shared/contracts";
+import { draftReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
 
 const QUERY_KEY = ["orchestrator", "reviews"];
 const REFRESH_MS = 60_000;
@@ -70,13 +70,35 @@ function Button({ label, onPress, theme, primary }: { label: string; onPress: ()
   );
 }
 
-type Filter = "new" | "open" | "all";
+type Filter = "new" | "open" | "all" | "mine";
+
+const MY_ACTION_LABEL: Record<string, string> = {
+  APPROVED: "You approved",
+  CHANGES_REQUESTED: "You requested changes",
+  COMMENTED: "You commented",
+};
+
+function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; color: string } {
+  if (item.state !== "OPEN") return { label: item.state.toLowerCase(), color: theme.colors.foregroundMuted };
+  if (item.ciLimitReached) return { label: "CI limit: needs you", color: theme.colors.statusDanger };
+  switch (item.ci) {
+    case "SUCCESS":
+      return { label: "CI green", color: theme.colors.statusSuccess };
+    case "FAILURE":
+      return { label: `CI failing (${item.ciFixAttempts} fix${item.ciFixAttempts === 1 ? "" : "es"})`, color: theme.colors.statusDanger };
+    case "PENDING":
+      return { label: "CI running", color: theme.colors.statusWarning };
+    default:
+      return { label: "No checks", color: theme.colors.foregroundMuted };
+  }
+}
 
 export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const { data, isLoading, error, refetch, isFetching } = useReviews();
   const queryClient = useQueryClient();
   const markSeenCall = useRpc(markSeenRpc);
   const pollNow = useRpc(pollNowRpc);
+  const draftCall = useRpc(draftReviewRpc);
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>("new");
 
@@ -95,6 +117,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   const pad = layout.compact ? 16 : 24;
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
 
+  async function draft(item: ReviewItem) {
+    const result = await draftCall({ key: item.key });
+    toast.show(result.message, { variant: result.started ? "info" : "warning" });
+    await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+  }
+
   function openReview(item: ReviewItem) {
     if (navigation) navigation.openAgent({ agentId: item.agentId, focusHost: navigation.supportsFocusHost || undefined });
     if (!item.seen) markSeen.mutate({ keys: [item.key], seen: true });
@@ -110,12 +138,20 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
       <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8, alignItems: layout.compact ? "stretch" : "center" }}>
         <View style={{ flexDirection: "row", gap: 6, flex: 1 }}>
-          {(["new", "open", "all"] as const).map((f) => (
+          {(["new", "open", "all", "mine"] as const).map((f) => (
             <Button
               key={f}
               theme={theme}
               primary={filter === f}
-              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open PRs" : "All"}
+              label={
+                f === "new"
+                  ? `New (${data?.unseen ?? 0})`
+                  : f === "open"
+                    ? "Open PRs"
+                    : f === "all"
+                      ? "All"
+                      : `My PRs (${(data?.babysat ?? []).filter((b) => b.state === "OPEN").length})`
+              }
               onPress={() => setFilter(f)}
             />
           ))}
@@ -129,13 +165,67 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         </View>
       </View>
 
+      {data && data.agreement.compared > 0 && filter !== "mine" ? (
+        <Text style={muted}>
+          Reviewer agreed with your own verdict on {data.agreement.agreed} of {data.agreement.compared} PRs you reviewed.
+        </Text>
+      ) : null}
+
       {isLoading ? <Text style={muted}>Loading reviews…</Text> : null}
       {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
-      {!isLoading && !error && items.length === 0 ? (
+      {filter === "mine" ? (
+        (data?.babysat ?? []).length === 0 ? (
+          <Text style={muted}>No PRs from implementer agents yet.</Text>
+        ) : (
+          (data?.babysat ?? []).map((b) => {
+            const c = ciChip(b, theme);
+            return (
+              <View
+                key={b.agentId}
+                style={{
+                  backgroundColor: theme.colors.surface1,
+                  borderWidth: 1,
+                  borderColor: b.ciLimitReached ? theme.colors.statusDanger : theme.colors.border,
+                  borderRadius: 12,
+                  padding: layout.compact ? 12 : 16,
+                  gap: 8,
+                }}
+              >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={muted}>
+                      {b.repo}#{b.number}
+                      {b.isDraft ? " · draft" : ""}
+                    </Text>
+                    <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{b.title}</Text>
+                    <Text style={muted}>
+                      {b.unaddressed === null ? "comments: unknown" : `${b.unaddressed} unaddressed comment${b.unaddressed === 1 ? "" : "s"}`} · updated {timeAgo(b.updatedAt)}
+                    </Text>
+                  </View>
+                  <Chip label={c.label} color={c.color} theme={theme} />
+                </View>
+                <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                  {navigation ? (
+                    <Button
+                      theme={theme}
+                      primary
+                      label="Open agent"
+                      onPress={() => navigation.openAgent({ agentId: b.agentId, focusHost: navigation.supportsFocusHost || undefined })}
+                    />
+                  ) : null}
+                  <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(b.url)} />
+                </View>
+              </View>
+            );
+          })
+        )
+      ) : null}
+
+      {filter !== "mine" && !isLoading && !error && items.length === 0 ? (
         <Text style={muted}>{filter === "new" ? "Nothing new. Reviews from the poller show up here." : "No reviews yet."}</Text>
       ) : null}
 
-      {items.map((item) => {
+      {(filter === "mine" ? [] : items).map((item) => {
         const v = verdict(item, theme);
         return (
           <View
@@ -157,15 +247,33 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 </Text>
                 <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
                 <Text style={muted}>
-                  by @{item.author} · reviewed {timeAgo(item.at)}
+                  by @{item.author} · {item.reviewCount > 1 ? `re-reviewed (${item.reviewCount})` : "reviewed"} {timeAgo(item.at)}
+                  {item.myAction ? ` · ${MY_ACTION_LABEL[item.myAction]}` : ""}
                 </Text>
               </View>
               <Chip label={v.label} color={v.color} theme={theme} />
             </View>
             {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
+            {item.draft ? (
+              <Text
+                style={{
+                  fontSize: 13,
+                  color: item.draft.state === "failed" ? theme.colors.statusDanger : theme.colors.foregroundMuted,
+                }}
+              >
+                {item.draft.state === "drafting" ? "Drafting GitHub review…" : item.draft.state === "drafted" ? `Draft review on GitHub: ${item.draft.message ?? ""}` : `Draft failed: ${item.draft.message ?? ""}`}
+              </Text>
+            ) : null}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {navigation ? <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} /> : null}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
+              {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (
+                item.draft?.state === "drafted" && item.draft.url ? (
+                  <Button theme={theme} label="Open draft" onPress={() => void openExternalUrl(item.draft!.url!)} />
+                ) : (
+                  <Button theme={theme} label="Draft on GitHub" onPress={() => void draft(item)} />
+                )
+              ) : null}
               <Button
                 theme={theme}
                 label={item.seen ? "Mark unseen" : "Mark seen"}
