@@ -8,6 +8,7 @@ import {
   META,
   POLL_FIRST_DELAY_MS,
   POLL_INTERVAL_MS,
+  PRUNE_CLOSED_DAYS,
   REVIEWER_PROFILE,
   isBotAuthor,
   worktreesAllowed,
@@ -20,7 +21,7 @@ import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { rereviewPrompt, requestedReviewPrompt } from "./prompts";
 import { getPaseo } from "./runtime";
-import { loadState, updateEntry, updateState, type ReviewedEntry } from "./state";
+import { loadState, pruneClosed, updateEntry, updateState, type ReviewedEntry } from "./state";
 
 const PASEO_WORKTREES = join(homedir(), ".paseo", "worktrees");
 
@@ -226,9 +227,14 @@ export async function startPendingReview(
 }
 
 /** Archive the reviewer and its plugin-created worktree once the PR is merged or closed. */
-async function cleanupClosed(paseo: PaseoApi, key: string, entry: ReviewedEntry): Promise<void> {
+async function cleanupClosed(
+  paseo: PaseoApi,
+  key: string,
+  entry: ReviewedEntry,
+  finalPrState: "MERGED" | "CLOSED",
+): Promise<void> {
   if (entry.pending) {
-    await updateEntry(key, { cleanedAt: new Date().toISOString() });
+    await updateEntry(key, { cleanedAt: new Date().toISOString(), finalPrState });
     return;
   }
   const ref = paseo.agents.ref(entry.agentId);
@@ -237,7 +243,7 @@ async function cleanupClosed(paseo: PaseoApi, key: string, entry: ReviewedEntry)
   if (agent && !agent.archivedAt) await ref.archive().catch(() => undefined);
   const workspaceId = entry.workspaceId ?? (agent?.cwd?.startsWith(PASEO_WORKTREES) ? agent.workspaceId : undefined);
   if (workspaceId) await paseo.workspaces.archive(workspaceId).catch((e) => console.error(`[poller] archive ${key}:`, e));
-  await updateEntry(key, { cleanedAt: new Date().toISOString() });
+  await updateEntry(key, { cleanedAt: new Date().toISOString(), finalPrState });
   console.log(`[poller] cleaned up ${key}`);
 }
 
@@ -305,10 +311,12 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
       if (!status) continue;
       const mine = await myLatestReview(repo, Number(num), me);
       if (mine && mine !== entry.myAction) await updateEntry(key, { myAction: mine as ReviewedEntry["myAction"] });
-      if (status.state === "MERGED" || status.state === "CLOSED") await cleanupClosed(paseo, key, entry);
+      if (status.state === "MERGED" || status.state === "CLOSED") await cleanupClosed(paseo, key, entry, status.state);
     }
 
     await refreshBabysat(paseo).catch((error) => console.error("[poller] babysat refresh:", error));
+    const pruned = await pruneClosed(PRUNE_CLOSED_DAYS);
+    if (pruned) console.log(`[poller] pruned ${pruned} entries closed more than ${PRUNE_CLOSED_DAYS} days ago`);
 
     const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting (repo not in Paseo).`;
     console.log(`[poller] ${message}`);

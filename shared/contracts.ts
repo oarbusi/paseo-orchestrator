@@ -34,6 +34,9 @@ export const reviewItemSchema = z.object({
   reviewCount: z.number(),
   /** For "not-in-paseo": whether a clone already exists under ~/Documents/repositories. */
   localClone: z.boolean(),
+  hidden: z.boolean(),
+  /** When the plugin saw the PR merged/closed (null while open). */
+  closedAt: z.string().nullable(),
   myAction: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]).nullable(),
   draft: z
     .object({ state: z.enum(["drafting", "drafted", "failed"]), url: z.string().nullable(), message: z.string().nullable() })
@@ -64,6 +67,8 @@ export const listReviewsRpc = defineRpc({
     items: z.array(reviewItemSchema),
     unseen: z.number(),
     agreement: z.object({ compared: z.number(), agreed: z.number() }),
+    /** Days after which merged/closed reviews leave the All tab. */
+    allTabClosedDays: z.number(),
     babysat: z.array(babysatItemSchema),
   }),
 });
@@ -109,4 +114,10 @@ export const startPendingReviewRpc = defineRpc({
   name: "orchestrator.reviews.start-pending",
   input: z.object({ key: z.string(), mode: z.enum(["add-repo", "diff-only"]) }),
   output: z.object({ started: z.boolean(), message: z.string() }),
+});
+
+export const hideReviewsRpc = defineRpc({
+  name: "orchestrator.reviews.hide",
+  input: z.object({ keys: z.array(z.string()), hidden: z.boolean() }),
+  output: z.object({ ok: z.boolean() }),
 });

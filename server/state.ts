@@ -16,8 +16,12 @@ export interface ReviewedEntry {
   pending?: "not-in-paseo";
   /** Workspace the plugin created for this review (worktree), archived on merge/close. */
   workspaceId?: string;
-  /** Set once the PR closed and the reviewer + workspace were archived. */
+  /** Set once the PR closed and the reviewer + workspace were archived (≈ when it closed). */
   cleanedAt?: string;
+  /** Final GitHub state, saved at cleanup so finished PRs are never fetched again. */
+  finalPrState?: "MERGED" | "CLOSED";
+  /** Hidden by the user ("Hide" / "Clear closed"); kept until pruning so stats still count it. */
+  hiddenAt?: string;
   /** Number of reviews run for this PR (1 = initial). */
   reviewCount?: number;
   /** The user's own latest submitted review state on GitHub, for calibration. */
@@ -51,14 +55,20 @@ export interface PollerState {
   reviewed: Record<string, ReviewedEntry>;
   /** Keyed by implementer agent id. */
   babysat: Record<string, BabysatEntry>;
+  /** Reviewer-vs-you agreement for entries already pruned. */
+  calibration: { compared: number; agreed: number };
 }
 
 export async function loadState(): Promise<PollerState> {
   try {
     const parsed = JSON.parse(await readFile(STATE_FILE, "utf8")) as Partial<PollerState>;
-    return { reviewed: parsed.reviewed ?? {}, babysat: parsed.babysat ?? {} };
+    return {
+      reviewed: parsed.reviewed ?? {},
+      babysat: parsed.babysat ?? {},
+      calibration: parsed.calibration ?? { compared: 0, agreed: 0 },
+    };
   } catch {
-    return { reviewed: {}, babysat: {} };
+    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 } };
   }
 }
 
@@ -88,4 +98,36 @@ export async function updateEntry(key: string, patch: Partial<ReviewedEntry> | (
 export async function saveState(state: PollerState): Promise<void> {
   await mkdir(STATE_DIR, { recursive: true });
   await writeFile(STATE_FILE, JSON.stringify(state, null, 2));
+}
+
+const AGREE: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
+
+export function agrees(entry: ReviewedEntry): boolean | null {
+  if (!entry.suggestedAction || !entry.myAction) return null;
+  return AGREE[entry.suggestedAction] === entry.myAction;
+}
+
+/** Deletes reviews closed more than `days` ago (and closed babysat PRs), folding agreement into totals. */
+export async function pruneClosed(days: number): Promise<number> {
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  return updateState((state) => {
+    let pruned = 0;
+    for (const [key, entry] of Object.entries(state.reviewed)) {
+      if (!entry.cleanedAt || new Date(entry.cleanedAt).getTime() > cutoff) continue;
+      const agreed = agrees(entry);
+      if (agreed !== null) {
+        state.calibration.compared += 1;
+        if (agreed) state.calibration.agreed += 1;
+      }
+      delete state.reviewed[key];
+      pruned += 1;
+    }
+    for (const [id, entry] of Object.entries(state.babysat)) {
+      if (entry.state !== "OPEN" && new Date(entry.updatedAt).getTime() <= cutoff) {
+        delete state.babysat[id];
+        pruned += 1;
+      }
+    }
+    return pruned;
+  });
 }

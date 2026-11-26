@@ -12,6 +12,11 @@ export const REVIEWER_PROFILE = "Reviewer";
 /** Automated review rounds before the loop stops and waits for a human. */
 export const MAX_REVIEW_ROUNDS = 2;
 
+/** Merged/closed reviews drop out of the All tab after this many days ("Show older" brings them back). */
+export const ALL_TAB_CLOSED_DAYS = 14;
+/** Merged/closed reviews are deleted from state after this many days; agreement stats are kept as totals. */
+export const PRUNE_CLOSED_DAYS = 60;
+
 /** Consecutive pushes while CI is failing before a babysitter is told to stop and ask. */
 export const MAX_CI_FIX_ATTEMPTS = 3;
 
