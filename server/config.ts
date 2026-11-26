@@ -17,6 +17,13 @@ export const ALL_TAB_CLOSED_DAYS = 5;
 /** Merged/closed reviews are deleted from state after this many days; agreement stats are kept as totals. */
 export const PRUNE_CLOSED_DAYS = 14;
 
+/** Babysitting: how often the plugin checks watched PRs, and how it batches wake-ups. */
+export const WATCH_INTERVAL_MS = 2 * 60 * 1000;
+/** Quiet period after the latest actionable change before the agent is woken (restarts on each change). */
+export const WAKE_DEBOUNCE_MS = 5 * 60 * 1000;
+/** Upper bound from the first change, so a steady trickle of events still wakes the agent. */
+export const WAKE_MAX_WAIT_MS = 15 * 60 * 1000;
+
 /** Consecutive pushes while CI is failing before a babysitter is told to stop and ask. */
 export const MAX_CI_FIX_ATTEMPTS = 3;
 

@@ -1,11 +1,18 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { IMPLEMENTER_PROFILE, MAX_CI_FIX_ATTEMPTS, META, worktreesAllowed } from "./config";
+import {
+  IMPLEMENTER_PROFILE,
+  MAX_CI_FIX_ATTEMPTS,
+  META,
+  WAKE_DEBOUNCE_MS,
+  WAKE_MAX_WAIT_MS,
+  worktreesAllowed,
+} from "./config";
 import { run } from "./exec";
-import { prStatus, unaddressedCount, viewerLogin, type PrStatus } from "./github";
+import { prStatus, unaddressedCount, unaddressedItems, viewerLogin, type PrStatus, type UnaddressedItem } from "./github";
 import { notify } from "./notify";
 import { localRepoRoot } from "./projects";
 import { agentConfigFromProfile, findProfile } from "./profiles";
-import { adoptPrompt, ciLimitMessage } from "./prompts";
+import { adoptPrompt, batchedWakeMessage, ciLimitMessage } from "./prompts";
 import { loadState, updateState, type BabysatEntry } from "./state";
 
 async function sendQueued(paseo: PaseoApi, agentId: string, text: string): Promise<void> {
@@ -31,7 +38,8 @@ export async function trackImplementerPr(
   const url = existing?.url ?? knownUrl;
   const status: PrStatus | null = url ? await prStatus({ url }) : await prStatus({ cwd: agent.cwd });
   if (!status) return existing ?? null;
-  const unaddressed = status.state === "OPEN" ? await unaddressedCount(status.url) : 0;
+  const items: UnaddressedItem[] | null = status.state === "OPEN" ? await unaddressedItems(status.url) : [];
+  const unaddressed = items === null ? null : items.length;
 
   let attempts = existing?.ciFixAttempts ?? 0;
   if (status.ci === "SUCCESS") attempts = 0;
@@ -53,6 +61,8 @@ export async function trackImplementerPr(
     ciLimitNotified: status.ci === "SUCCESS" ? false : existing?.ciLimitNotified,
     closedNotified: existing?.closedNotified,
     updatedAt: new Date().toISOString(),
+    woken: existing?.woken,
+    pendingWake: existing?.pendingWake,
   };
 
   const label = `${status.repo.split("/")[1]}#${status.number}`;
@@ -63,8 +73,11 @@ export async function trackImplementerPr(
   }
   if ((status.state === "MERGED" || status.state === "CLOSED") && !entry.closedNotified) {
     entry.closedNotified = true;
+    entry.pendingWake = undefined;
     await notify(`PR ${status.state.toLowerCase()}`, `${label}: ${status.title}`, `closed:${agent.id}`);
   }
+
+  await scheduleOrWake(paseo, entry, status, items ?? []);
 
   await updateState((state) => {
     state.babysat[agent.id] = entry;
@@ -72,7 +85,65 @@ export async function trackImplementerPr(
   return entry;
 }
 
-/** Periodic refresh of every open watched PR (called from the poller). */
+/** Things the agent should act on right now, keyed so each is delivered once. */
+function actionableTriggers(entry: BabysatEntry, status: PrStatus, items: UnaddressedItem[]): string[] {
+  if (status.state !== "OPEN") return [];
+  const triggers: string[] = [];
+  if (status.ci === "FAILURE" && !entry.ciLimitNotified) triggers.push(`ci:${status.headSha}`);
+  for (const item of items) triggers.push(`c:${item.triggerKey}`);
+  if (status.ci === "SUCCESS" && status.isDraft) triggers.push(`ready:${status.headSha}`);
+  return triggers;
+}
+
+/**
+ * Debounced wake-up: new triggers start (or extend) a quiet period; when it ends, the agent gets one
+ * message covering everything still actionable. CI running/passing, approvals and merges never wake it.
+ */
+async function scheduleOrWake(paseo: PaseoApi, entry: BabysatEntry, status: PrStatus, items: UnaddressedItem[]): Promise<void> {
+  const now = Date.now();
+  const active = actionableTriggers(entry, status, items);
+  // First time this PR is tracked: the agent just opened it (or was handed it with a plan-first
+  // prompt that covers existing comments), so what exists now is the baseline, not news.
+  if (entry.woken === undefined) {
+    entry.woken = active;
+    return;
+  }
+  const delivered = new Set(entry.woken ?? []);
+  const fresh = active.filter((t) => !delivered.has(t) && !entry.pendingWake?.triggers.includes(t));
+  if (fresh.length) {
+    entry.pendingWake = {
+      first: entry.pendingWake?.first ?? new Date(now).toISOString(),
+      last: new Date(now).toISOString(),
+      triggers: [...(entry.pendingWake?.triggers ?? []), ...fresh],
+    };
+  }
+  const pending = entry.pendingWake;
+  if (!pending) return;
+  const quiet = now - new Date(pending.last).getTime() >= WAKE_DEBOUNCE_MS;
+  const capped = now - new Date(pending.first).getTime() >= WAKE_MAX_WAIT_MS;
+  if (!quiet && !capped) return;
+
+  // Deliver only what is still actionable; things resolved in the meantime are dropped.
+  const deliver = pending.triggers.filter((t) => active.includes(t));
+  entry.pendingWake = undefined;
+  if (!deliver.length) return;
+  const newIds = new Set(deliver.filter((t) => t.startsWith("c:")).map((t) => t.slice(2)));
+  await sendQueued(
+    paseo,
+    entry.agentId,
+    batchedWakeMessage({
+      url: status.url,
+      ciFailing: deliver.some((t) => t.startsWith("ci:")) ? status.headSha : null,
+      readyForReview: deliver.some((t) => t.startsWith("ready:")),
+      comments: items.filter((i) => newIds.has(i.triggerKey)),
+      totalUnaddressed: items.length,
+    }),
+  );
+  entry.woken = [...(entry.woken ?? []), ...deliver].slice(-300);
+  console.log(`[babysit] woke ${entry.agentId} for ${status.url}: ${deliver.length} trigger(s)`);
+}
+
+/** Periodic refresh of every open watched PR (called by the watcher every WATCH_INTERVAL_MS). */
 export async function refreshBabysat(paseo: PaseoApi): Promise<void> {
   const { babysat } = await loadState();
   for (const entry of Object.values(babysat)) {
