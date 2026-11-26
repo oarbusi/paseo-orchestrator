@@ -82,6 +82,34 @@ const MY_ACTION_LABEL: Record<string, string> = {
   COMMENTED: "You commented",
 };
 
+/**
+ * The most meaningful status only: your own GitHub verdict supersedes the reviewer's suggestion, and a
+ * merged/closed PR supersedes both, except that "Merged"/"Closed" can sit next to your verdict.
+ * In-progress states (reviewing, needs attention, repo not in Paseo) win while the PR is open.
+ */
+function statusChips(
+  item: ReviewItem,
+  suggestion: { label: string; color: string },
+  theme: PluginTheme,
+): Array<{ label: string; color: string }> {
+  const mine = item.myAction
+    ? {
+        label: MY_ACTION_LABEL[item.myAction],
+        color:
+          item.myAction === "APPROVED"
+            ? theme.colors.statusSuccess
+            : item.myAction === "CHANGES_REQUESTED"
+              ? theme.colors.statusDanger
+              : theme.colors.foregroundMuted,
+      }
+    : null;
+  if (item.prState === "MERGED") return [{ label: "Merged", color: MERGED_PURPLE }, ...(mine ? [mine] : [])];
+  if (item.prState === "CLOSED") return [{ label: "Closed", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
+  const inProgress = ["reviewing", "needs-attention", "not-in-paseo"].includes(item.reviewState);
+  if (inProgress) return [suggestion];
+  return [mine ?? suggestion];
+}
+
 export function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; color: string } {
   if (item.state !== "OPEN") return { label: item.state.toLowerCase(), color: theme.colors.foregroundMuted };
   if (item.ciLimitReached) return { label: "CI limit: needs you", color: theme.colors.statusDanger };
@@ -193,6 +221,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         const merged = item.prState === "MERGED";
         const closed = item.prState === "CLOSED";
         const approved = !merged && !closed && item.myAction === "APPROVED";
+        const chips = statusChips(item, v, theme);
         return (
           <View
             key={item.key}
@@ -221,14 +250,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
                 <Text style={muted}>
                   by @{item.author} · {item.reviewCount > 1 ? `re-reviewed (${item.reviewCount})` : "reviewed"} {timeAgo(item.at)}
-                  {item.myAction && !approved ? ` · ${MY_ACTION_LABEL[item.myAction]}` : ""}
                 </Text>
               </View>
               <View style={{ gap: 4, alignItems: "flex-end" }}>
-                {merged ? <Chip label="Merged" color={MERGED_PURPLE} theme={theme} /> : null}
-                {approved ? <Chip label="You approved" color={theme.colors.statusSuccess} theme={theme} /> : null}
-                {closed ? <Chip label="Closed" color={theme.colors.foregroundMuted} theme={theme} /> : null}
-                <Chip label={v.label} color={v.color} theme={theme} />
+                {chips.map((c) => (
+                  <Chip key={c.label} label={c.label} color={c.color} theme={theme} />
+                ))}
               </View>
             </View>
             {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
