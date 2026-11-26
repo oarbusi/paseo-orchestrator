@@ -6,6 +6,7 @@ import { STATE_DIR } from "./config";
 export const BIN_DIR = join(STATE_DIR, "bin");
 export const PR_UNADDRESSED = join(BIN_DIR, "pr-unaddressed");
 export const PR_REPLY = join(BIN_DIR, "pr-reply");
+export const PR_RESOLVE = join(BIN_DIR, "pr-resolve");
 
 // Lists review threads and conversation comments on a PR that still need a response.
 // A thread is unaddressed when it is unresolved and its last comment is not by the PR author.
@@ -41,6 +42,7 @@ query($owner:String!,$repo:String!,$number:Int!){
         | select(.isResolved | not)
         | select((.comments.nodes | last | .author.login) != $me)
         | { id, path, line, outdated: .isOutdated,
+            fromBot: (.comments.nodes[0] | bot),
             comments: [ .comments.nodes[] | { author: .author.login, body, url } ] } ],
       conversation: [
         ( $pr.comments.nodes[] | {author: .author, body, url, at: .createdAt} ),
@@ -68,11 +70,31 @@ $body"
 fi
 `;
 
+// Resolves a review thread, but only when the thread was started by a bot. Threads from people are
+// left for the original commenter to resolve; the script refuses them.
+const prResolve = String.raw`#!/usr/bin/env bash
+set -euo pipefail
+thread="\${1:?usage: pr-resolve <thread-id>}"
+info=$(gh api graphql -F thread="$thread" -f query='
+query($thread:ID!){ node(id:$thread){ ... on PullRequestReviewThread {
+  isResolved comments(first:1){ nodes { author { login __typename } } } } } }')
+login=$(jq -r '.data.node.comments.nodes[0].author.login // ""' <<<"$info")
+type=$(jq -r '.data.node.comments.nodes[0].author.__typename // ""' <<<"$info")
+if [[ "$(jq -r '.data.node.isResolved' <<<"$info")" == "true" ]]; then echo "already resolved"; exit 0; fi
+if [[ "$type" != "Bot" && ! "$login" =~ (\[bot\]$|[Bb]ot$|^svc-) ]]; then
+  echo "refused: thread was started by @$login (a person). Reply and let them resolve it." >&2; exit 3
+fi
+gh api graphql -F thread="$thread" -f query='
+mutation($thread:ID!){ resolveReviewThread(input:{threadId:$thread}){ thread { isResolved } } }' --jq '.data.resolveReviewThread.thread.isResolved' >/dev/null
+echo "resolved (started by @$login)"
+`;
+
 export async function installScripts(): Promise<void> {
   await mkdir(BIN_DIR, { recursive: true });
   for (const [path, content] of [
     [PR_UNADDRESSED, prUnaddressed],
     [PR_REPLY, prReply],
+    [PR_RESOLVE, prResolve],
   ] as const) {
     await writeFile(path, content.replace(/\\\$\{/g, "${"));
     await chmod(path, 0o755);
