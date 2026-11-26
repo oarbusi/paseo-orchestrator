@@ -173,3 +173,108 @@ First turn, plan only:
 
 After the user confirms, follow the PR follow-up protocol from your instructions for this and every later update.`;
 }
+
+function ticketBlock(t: {
+  key: string;
+  url: string;
+  summary: string;
+  type: string;
+  priority: string;
+  components: string[];
+  labels?: string[];
+  description: string;
+  comments: Array<{ author: string; body: string; created: string }>;
+}): string {
+  const description = t.description.length > 8000 ? `${t.description.slice(0, 8000)}\n[…truncated]` : t.description;
+  const comments = t.comments.length
+    ? t.comments.map((c) => `- ${c.author} (${c.created.slice(0, 10)}): ${c.body.slice(0, 1500)}`).join("\n")
+    : "(none)";
+  return `${t.key}: ${t.summary}
+${t.url}
+Type: ${t.type} · Priority: ${t.priority} · Components: ${t.components.join(", ") || "none"}${t.labels?.length ? ` · Labels: ${t.labels.join(", ")}` : ""}
+
+Description:
+${description || "(empty)"}
+
+Latest comments:
+${comments}`;
+}
+
+export function triagePrompt(input: {
+  ticket: Parameters<typeof ticketBlock>[0];
+  rank: number;
+  repo: string | null;
+  repoSource: "component" | "agent";
+  cwdNote: string;
+}): string {
+  const repoLine =
+    input.repoSource === "component" && input.repo
+      ? `Target repo (from the Jira component): ${input.repo}. ${input.cwdNote}`
+      : `No single repo is mapped for this ticket. Work out which repo it belongs to. ${input.cwdNote}`;
+  return `Triage this Jira ticket for a non-epic week. It is #${input.rank} in the prioritized Ready for Work queue. Do not edit anything.
+
+${repoLine}
+
+${ticketBlock(input.ticket)}
+
+Read the code the ticket touches to judge the work realistically. Classify the effort:
+- "quick": clear scope, small change, likely done in under half a day including tests.
+- "medium": clear scope but more work (several files, new tests, or a migration).
+- "needs-detail": requirements or decisions are unclear; list the questions that block a start.
+- "non-coding": not a code change in a repository (admin, process, infrastructure, coordination).
+
+Reply with only a JSON object in a \`\`\`json code block:
+{
+  "effort": "quick" | "medium" | "needs-detail" | "non-coding",
+  "confidence": "low" | "medium" | "high",
+  "repo": "owner/name" or null,
+  "summary": "1-2 sentences: what the change is.",
+  "approach": ["2-4 short steps"],
+  "files": ["main files likely touched"],
+  "questions": ["open questions; empty if none"]
+}`;
+}
+
+export function implementTicketPrompt(input: {
+  ticket: Parameters<typeof ticketBlock>[0];
+  triage: { summary?: string; approach?: string[]; files?: string[]; questions?: string[] };
+  branch: string;
+}): string {
+  const notes = [
+    input.triage.summary ? `Summary: ${input.triage.summary}` : "",
+    input.triage.approach?.length ? `Approach:\n${input.triage.approach.map((a) => `- ${a}`).join("\n")}` : "",
+    input.triage.files?.length ? `Likely files: ${input.triage.files.join(", ")}` : "",
+    input.triage.questions?.length ? `Open questions (use judgment, note assumptions in the PR):\n${input.triage.questions.map((q) => `- ${q}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return `Implement this Jira ticket. You are on branch \`${input.branch}\` in a fresh worktree off the default branch; keep that branch name so Jira links the PR.
+
+${ticketBlock(input.ticket)}
+
+Triage notes:
+${notes || "(none)"}
+
+Follow the repository's conventions and run the focused tests for what you change. When the automated review passes, open the PR as a draft, follow the PR template, and include "Jira: ${input.ticket.key}" in the description.`;
+}
+
+export function planTicketPrompt(input: {
+  ticket: Parameters<typeof ticketBlock>[0];
+  triage: { summary?: string; approach?: string[]; questions?: string[] };
+  branch: string;
+  implementerProvider: string;
+  implementerMode?: string;
+}): string {
+  return `Plan this Jira ticket before anyone implements it. Triage marked it "needs detail". You are on branch \`${input.branch}\` in a fresh worktree off the default branch. Do not edit code.
+
+${ticketBlock(input.ticket)}
+
+Triage notes:
+${input.triage.summary ?? ""}
+${input.triage.questions?.length ? `Open questions:\n${input.triage.questions.map((q) => `- ${q}`).join("\n")}` : ""}
+
+1. Investigate the code and write a concrete implementation plan: steps, files, tests, and risks.
+2. List the decisions you need from the user, with your recommendation for each.
+3. Stop and wait for the user to confirm or adjust the plan.
+4. After the user confirms, hand off by creating an implementer agent in this same workspace with the Paseo create_agent tool: provider "${input.implementerProvider}"${input.implementerMode ? `, settings.modeId "${input.implementerMode}"` : ""}, labels {"role": "implementer"}, a short title, and an initialPrompt containing the ticket key, the agreed plan, the branch name \`${input.branch}\`, and the instruction to open the PR as a draft with "Jira: ${input.ticket.key}" in the description. Then tell the user the implementer has started.`;
+}

@@ -50,6 +50,52 @@ export interface BabysatEntry {
   updatedAt: string;
 }
 
+export type Effort = "quick" | "medium" | "needs-detail" | "non-coding";
+
+export interface TicketTriage {
+  state: "pending" | "running" | "done" | "failed";
+  agentId?: string;
+  effort?: Effort;
+  confidence?: "low" | "medium" | "high";
+  repo?: string | null;
+  summary?: string;
+  approach?: string[];
+  files?: string[];
+  questions?: string[];
+  error?: string;
+  /** Ticket `updated` timestamp the triage was based on; unchanged tickets are not re-triaged. */
+  basedOn?: string;
+}
+
+export interface TicketEntry {
+  key: string;
+  url: string;
+  rank: number;
+  summary: string;
+  type: string;
+  priority: string;
+  status: string;
+  components: string[];
+  updated: string;
+  /** Repo from the component map, or null when the triage agent decides. */
+  mappedRepo: string | null;
+  triage: TicketTriage;
+  started?: { at: string; mode: "implement" | "plan"; agentId: string; workspaceId: string; repo: string; jira: string };
+  hiddenAt?: string;
+}
+
+export interface NonEpicState {
+  status: "idle" | "fetching" | "triaging";
+  runAt?: string;
+  total?: number;
+  error?: string;
+  /** Keys in board rank order from the latest run. */
+  order: string[];
+  tickets: Record<string, TicketEntry>;
+  /** Triage worktree per repo ("owner/name" → workspace id), reused across runs. */
+  triageWorkspaces: Record<string, string>;
+}
+
 export interface PollerState {
   /** Keyed by "owner/repo#number". */
   reviewed: Record<string, ReviewedEntry>;
@@ -57,7 +103,10 @@ export interface PollerState {
   babysat: Record<string, BabysatEntry>;
   /** Reviewer-vs-you agreement for entries already pruned. */
   calibration: { compared: number; agreed: number };
+  nonEpic: NonEpicState;
 }
+
+const EMPTY_NON_EPIC: NonEpicState = { status: "idle", order: [], tickets: {}, triageWorkspaces: {} };
 
 export async function loadState(): Promise<PollerState> {
   try {
@@ -66,9 +115,10 @@ export async function loadState(): Promise<PollerState> {
       reviewed: parsed.reviewed ?? {},
       babysat: parsed.babysat ?? {},
       calibration: parsed.calibration ?? { compared: 0, agreed: 0 },
+      nonEpic: { ...EMPTY_NON_EPIC, ...(parsed.nonEpic ?? {}) },
     };
   } catch {
-    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 } };
+    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC } };
   }
 }
 

@@ -47,6 +47,30 @@ export function worktreesAllowed(nameWithOwner: string): boolean {
 /** Where your git clones live; scanned for existing clones and used for new ones. */
 export const REPOS_DIR = join(homedir(), "Documents", "repositories");
 
+/** Jira (Data Center). The PAT lives in the macOS Keychain under this service name. */
+export const JIRA_BASE = "https://jira.mongodb.org";
+export const JIRA_KEYCHAIN_SERVICE = "paseo-jira";
+
+/** Non-epic weeks: board, quick filter and column to pull from, and how many tickets to triage. */
+export const NON_EPIC = {
+  boardId: 2826,
+  quickFilterId: 23879,
+  column: "Ready for Work",
+  limit: 10,
+  inProgressStatus: "In Progress",
+};
+
+/** Jira component → GitHub repo. Tickets with no mapped component (or several) let the triage agent decide. */
+export const COMPONENT_REPOS: Record<string, string> = {
+  Terraform: "mongodb/terraform-provider-mongodbatlas",
+  "SDKs for Atlas Administrative API": "mongodb/atlas-sdk-go",
+  CloudFormation: "mongodb/mongodbatlas-cloudformation-resources",
+  "CloudFormation-PI": "mongodb/mongodbatlas-cloudformation-resources",
+};
+
+export const RESEARCHER_PROFILE = "Researcher";
+export const PLANNER_PROFILE = "Planner";
+
 /** Where reviewers for repos without a local clone run. */
 export const FALLBACK_REVIEW_CWD = join(homedir(), "Documents", "ai-workspace");
 

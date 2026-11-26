@@ -1,5 +1,5 @@
 import type { PaseoApi } from "@getpaseo/client";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { AgentPermissionRequest, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/server";
 import { IMPLEMENTER_PROFILE, MAX_REVIEW_ROUNDS, META, REVIEWER_PROFILE } from "./config";
 import { collectWorkDiff } from "./git";
@@ -171,6 +171,29 @@ async function notifyRequestedReview(
   await notify("PR review ready", `${label}: suggests ${action.toLowerCase().replace("_", " ")}`, `review:${agent.id}:${turnId}`);
 }
 
+/** Read-only agents (reviewers, triage): refuse plan prompts and anything but read-only git/gh commands. */
+export async function answerReadOnly(paseo: PaseoApi, agentId: string, req: AgentPermissionRequest): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  if (req.kind === "plan") {
+    await ref.respondToPermission({
+      requestId: req.id,
+      response: { behavior: "deny", message: "Do not present a plan. Reply with your answer directly." },
+    });
+    return;
+  }
+  const command = typeof req.input?.command === "string" ? req.input.command.trim() : null;
+  const readOnly =
+    command !== null &&
+    !/[;&|`$><]/.test(command) &&
+    /^(git (-C \S+ )?(diff|log|show|status|blame|merge-base|rev-parse|ls-files|grep)|gh pr (view|diff|checks)|gh repo view|gh api (?!.*-X)(?!.*--method)|ls|cat|head|tail|wc|rg|grep)\b/.test(command);
+  await ref.respondToPermission({
+    requestId: req.id,
+    response: readOnly
+      ? { behavior: "allow" }
+      : { behavior: "deny", message: "This agent is read-only. Use file reads and read-only commands." },
+  });
+}
+
 export function registerReviewLoop(server: PluginServerContext): Array<() => void> {
   return [
     // Tag agents launched with the Implementer profile, even from the UI.
@@ -241,26 +264,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         return;
       }
       if (meta?.role !== "reviewer") return;
-      const ref = paseo.agents.ref(event.agent.id);
-      const req = event.request;
-      if (req.kind === "plan") {
-        await ref.respondToPermission({
-          requestId: req.id,
-          response: { behavior: "deny", message: "Do not present a plan. Reply with the review text directly." },
-        });
-        return;
-      }
-      const command = typeof req.input?.command === "string" ? req.input.command.trim() : null;
-      const readOnly =
-        command !== null &&
-        !/[;&|`$><]/.test(command) &&
-        /^(git (diff|log|show|status|blame|merge-base|rev-parse|ls-files)|gh pr (view|diff|checks)|gh api (?!.*-X)(?!.*--method))\b/.test(command);
-      await ref.respondToPermission({
-        requestId: req.id,
-        response: readOnly
-          ? { behavior: "allow" }
-          : { behavior: "deny", message: "Reviewers are read-only. Use file reads and read-only git commands." },
-      });
+      await answerReadOnly(paseo, event.agent.id, event.request);
     }),
   ];
 }

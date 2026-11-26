@@ -4,15 +4,17 @@ import { registerReviewLoop, reviewNow } from "./server/review-loop";
 import { setPaseo } from "./server/runtime";
 import { installScripts } from "./server/scripts";
 import { listReviews, markSeen, setHidden } from "./server/reviews";
-import { hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { nonEpicHideRpc, nonEpicRetriageRpc, nonEpicStartRpc, nonEpicTriageRpc, nonEpicViewRpc, hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 import { startDraft } from "./server/drafts";
+import { nonEpicView, retriage, runTriage, setTicketHidden, startTicket } from "./server/nonepic";
+import { registerNonEpicHooks } from "./server/nonepic-hooks";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
 
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
-  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server)];
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
 
@@ -38,6 +40,18 @@ export default function contribute(server: PluginServerContext) {
     setPaseo(paseo);
     return startDraft(paseo, key);
   });
+
+  server.handle(nonEpicViewRpc, (_input, { paseo }) => {
+    setPaseo(paseo);
+    return nonEpicView();
+  });
+  server.handle(nonEpicTriageRpc, (_input, { paseo }) => {
+    setPaseo(paseo);
+    return runTriage(paseo);
+  });
+  server.handle(nonEpicRetriageRpc, ({ key }, { paseo }) => retriage(paseo, key));
+  server.handle(nonEpicStartRpc, ({ key }, { paseo }) => startTicket(paseo, key));
+  server.handle(nonEpicHideRpc, ({ keys, hidden }) => setTicketHidden(keys, hidden));
 
   return () => {
     stopPoller();

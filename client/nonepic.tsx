@@ -1,0 +1,249 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { ScrollView, Text, View } from "react-native";
+import {
+  nonEpicHideRpc,
+  nonEpicRetriageRpc,
+  nonEpicStartRpc,
+  nonEpicTriageRpc,
+  nonEpicViewRpc,
+  type Ticket,
+} from "../shared/contracts";
+import { Button, Chip, timeAgo } from "./reviews";
+
+const KEY = ["orchestrator", "nonepic"];
+
+export function useNonEpic() {
+  const view = useRpc(nonEpicViewRpc);
+  return useQuery({
+    queryKey: KEY,
+    queryFn: () => view({}),
+    // Poll quickly while triage agents are working.
+    refetchInterval: (query) => (query.state.data && query.state.data.status !== "idle" ? 5_000 : 60_000),
+  });
+}
+
+function effortChip(t: Ticket, theme: PluginTheme): { label: string; color: string } {
+  if (t.started) return { label: t.started.mode === "plan" ? "Planning" : "Started", color: theme.colors.accent };
+  switch (t.triage.state) {
+    case "pending":
+    case "running":
+      return { label: "Triaging…", color: theme.colors.foregroundMuted };
+    case "failed":
+      return { label: "Triage failed", color: theme.colors.statusDanger };
+  }
+  switch (t.triage.effort) {
+    case "quick":
+      return { label: "Quick win", color: theme.colors.statusSuccess };
+    case "medium":
+      return { label: "Medium", color: theme.colors.statusWarning };
+    case "needs-detail":
+      return { label: "Needs detail", color: theme.colors.statusDanger };
+    default:
+      return { label: "Non-coding", color: theme.colors.foregroundMuted };
+  }
+}
+
+function startable(t: Ticket): boolean {
+  return !t.started && t.triage.state === "done" && t.triage.effort !== "non-coding" && !!t.repo;
+}
+
+export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) {
+  const { data, isLoading, error, refetch, isFetching } = useNonEpic();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const triageCall = useRpc(nonEpicTriageRpc);
+  const retriageCall = useRpc(nonEpicRetriageRpc);
+  const startCall = useRpc(nonEpicStartRpc);
+  const hideCall = useRpc(nonEpicHideRpc);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [showHidden, setShowHidden] = useState(false);
+
+  const tickets = useMemo(() => (data?.tickets ?? []).filter((t) => showHidden || !t.hidden), [data, showHidden]);
+  const hiddenCount = (data?.tickets ?? []).filter((t) => t.hidden).length;
+  const running = data?.status !== undefined && data.status !== "idle";
+
+  async function act<T extends { started?: boolean; message: string }>(id: string, fn: () => Promise<T>, success = "success" as const) {
+    setBusy(id);
+    try {
+      const result = await fn();
+      toast.show(result.message, { variant: result.started === false ? "warning" : success });
+      return result;
+    } catch (e) {
+      toast.error((e as Error).message);
+      return null;
+    } finally {
+      setBusy(null);
+      await queryClient.invalidateQueries({ queryKey: KEY });
+    }
+  }
+
+  async function startMany(keys: string[]) {
+    for (const key of keys) {
+      await act(`start:${key}`, () => startCall({ key }));
+    }
+    setSelected([]);
+  }
+
+  const pad = layout.compact ? 16 : 24;
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
+  const body = { color: theme.colors.foreground, fontSize: 14 };
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
+      <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8, alignItems: layout.compact ? "stretch" : "center" }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>Ready for Work (non-epic)</Text>
+          <Text style={muted}>
+            {data?.status === "fetching"
+              ? "Pulling tickets from Jira…"
+              : data?.status === "triaging"
+                ? "Triage agents are working…"
+                : data?.runAt
+                  ? `Last triage ${timeAgo(data.runAt)} · top ${tickets.filter((t) => t.inQueue).length} of ${data.total ?? "?"} in the column`
+                  : "Not triaged yet."}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+          {selected.length > 0 ? (
+            <Button theme={theme} primary label={`Start selected (${selected.length})`} onPress={() => void startMany(selected)} />
+          ) : null}
+          <Button
+            theme={theme}
+            primary={selected.length === 0}
+            label={running ? "Triaging…" : busy === "triage" ? "Starting…" : "Triage non-epic"}
+            onPress={() => !running && void act("triage", () => triageCall({}), "success")}
+          />
+          <Button theme={theme} label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        </View>
+      </View>
+
+      {data?.error ? <Text style={{ color: theme.colors.statusDanger }}>{data.error}</Text> : null}
+      {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
+      {isLoading ? <Text style={muted}>Loading…</Text> : null}
+      {!isLoading && tickets.length === 0 && !running ? (
+        <Text style={muted}>Press "Triage non-epic" to pull the top tickets from the board and triage them.</Text>
+      ) : null}
+
+      {tickets.map((t) => {
+        const chip = effortChip(t, theme);
+        const isSelected = selected.includes(t.key);
+        return (
+          <View
+            key={t.key}
+            style={{
+              backgroundColor: theme.colors.surface1,
+              borderWidth: 1,
+              borderColor: isSelected ? theme.colors.accent : t.started ? theme.colors.accent : theme.colors.border,
+              borderLeftWidth: t.triage.effort === "quick" && !t.started ? 4 : 1,
+              borderLeftColor: t.triage.effort === "quick" && !t.started ? theme.colors.statusSuccess : undefined,
+              borderRadius: 12,
+              padding: layout.compact ? 12 : 16,
+              gap: 8,
+              opacity: t.hidden ? 0.6 : 1,
+            }}
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {t.inQueue ? `#${t.rank} · ` : ""}
+                  {t.key} · {t.type} · {t.priority}
+                  {t.repo ? ` · ${t.repo.split("/")[1]}${t.repoSource === "agent" ? " (agent's pick)" : ""}` : ""}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{t.summary}</Text>
+              </View>
+              <View style={{ gap: 4, alignItems: "flex-end" }}>
+                <Chip label={chip.label} color={chip.color} theme={theme} />
+                {t.triage.confidence && t.triage.state === "done" && !t.started ? (
+                  <Text style={muted}>{t.triage.confidence} confidence</Text>
+                ) : null}
+              </View>
+            </View>
+
+            {t.triage.summary ? <Text style={body}>{t.triage.summary}</Text> : null}
+            {t.triage.approach.length > 0 && !t.started ? (
+              <View style={{ gap: 2 }}>
+                {t.triage.approach.map((step, i) => (
+                  <Text key={i} style={body}>
+                    {i + 1}. {step}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            {t.triage.questions.length > 0 && !t.started ? (
+              <View style={{ gap: 2 }}>
+                <Text style={{ ...muted, fontWeight: "600" }}>Open questions</Text>
+                {t.triage.questions.map((q, i) => (
+                  <Text key={i} style={body}>
+                    • {q}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            {t.triage.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{t.triage.error}</Text> : null}
+            {t.started ? <Text style={muted}>Jira: {t.started.jira} · started {timeAgo(t.started.at)}</Text> : null}
+
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {t.started && navigation ? (
+                <Button theme={theme} primary label="Open agent" onPress={() => navigation.openAgent({ agentId: t.started!.agentId })} />
+              ) : null}
+              {startable(t) ? (
+                <>
+                  <Button
+                    theme={theme}
+                    primary
+                    label={busy === `start:${t.key}` ? "Starting…" : t.triage.effort === "needs-detail" ? "Plan first" : "Start"}
+                    onPress={() => void startMany([t.key])}
+                  />
+                  <Button
+                    theme={theme}
+                    label={isSelected ? "Unselect" : "Select"}
+                    onPress={() => setSelected((s) => (isSelected ? s.filter((k) => k !== t.key) : [...s, t.key]))}
+                  />
+                </>
+              ) : null}
+              <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
+              {!t.started && t.triage.state !== "running" && t.triage.state !== "pending" ? (
+                <Button theme={theme} label="Re-triage" onPress={() => void act(`re:${t.key}`, () => retriageCall({ key: t.key }))} />
+              ) : null}
+              <Button
+                theme={theme}
+                label={t.hidden ? "Unhide" : "Hide"}
+                onPress={() => void act(`hide:${t.key}`, async () => ({ ...(await hideCall({ keys: [t.key], hidden: !t.hidden })), message: t.hidden ? "Unhidden" : "Hidden" }))}
+              />
+            </View>
+          </View>
+        );
+      })}
+
+      {hiddenCount > 0 ? (
+        <View style={{ alignItems: "center" }}>
+          <Button theme={theme} label={showHidden ? "Hide hidden" : `Show hidden (${hiddenCount})`} onPress={() => setShowHidden((v) => !v)} />
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+export function NonEpicSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const { data } = useNonEpic();
+  const quick = (data?.tickets ?? []).filter((t) => !t.hidden && !t.started && t.triage.effort === "quick").length;
+  return (
+    <SidebarRow
+      icon="ListTodo"
+      active={currentScreen?.screenId === "non-epic"}
+      onPress={() => openScreen({ screenId: "non-epic" })}
+      trailing={
+        quick > 0 ? (
+          <View style={{ backgroundColor: theme.colors.statusSuccess, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1 }}>
+            <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>{quick}</Text>
+          </View>
+        ) : undefined
+      }
+    />
+  );
+}
