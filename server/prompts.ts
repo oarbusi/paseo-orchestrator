@@ -8,7 +8,7 @@ export function implementerInstructions(): string {
 
 An automated reviewer checks your diff after each turn in which your changes differ from the last review. Its findings arrive as a message. Address blocking findings, then end your turn. Do not commit, push or open a PR until you receive a message starting with "Automated review passed".
 
-After you open the draft PR and call subscribe_change_request with its URL, PR updates wake you. On each wake-up:
+After you open the draft PR, end your turn. Do not call subscribe_change_request: the orchestrator watches the PR and messages you, batched a few minutes after things settle, when CI fails, comments need a response, or a draft has green checks. On each wake-up:
 1. Failing checks: inspect with \`gh pr checks <url>\` and \`gh run view <run-id> --log-failed\`, fix the root cause, commit and push. Never skip or disable tests. If a failure is unrelated to your change and looks flaky, rerun once with \`gh run rerun <run-id> --failed\` and say so.
 2. Unaddressed comments: run \`${PR_UNADDRESSED} <url>\`. For each thread or conversation item, either:
    - fix it, push, then reply \`Fixed in <short-sha>: <one sentence on how>\`, or
@@ -96,7 +96,7 @@ Next:
 1. Commit with a message that follows the repository's conventions.
 2. Push the branch.
 3. Open a draft PR with \`gh pr create --draft\`, following the repository's PR template if there is one.
-4. Call subscribe_change_request with the PR URL, then end your turn.`;
+4. End your turn. The orchestrator watches the PR and wakes you when there is something to do (do not call subscribe_change_request).`;
 }
 
 export function changesMessage(round: number, review: string): string {
@@ -171,7 +171,7 @@ Your working directory is a worktree checked out on the PR's branch, tracking it
 Current state: checks ${input.ci.toLowerCase()}, ${input.unaddressed ?? "unknown"} unaddressed comment(s).
 
 First turn, plan only:
-1. Call subscribe_change_request with ${input.url}.
+1. Do not call subscribe_change_request; the orchestrator watches the PR and messages you about updates.
 2. Inspect failing checks (\`gh pr checks\`, \`gh run view <run-id> --log-failed\`) and unaddressed comments (\`${PR_UNADDRESSED} ${input.url}\`). Read the code involved.
 3. Reply to the user with a plan: for each failing check, the cause and the fix you would make; for each comment, whether you would fix it (and how) or reply without a change, with the exact reply text.
 4. Then stop. Do not commit, push or post anything until the user confirms. If PR updates wake you before that, only update the plan.
@@ -282,4 +282,23 @@ ${input.triage.questions?.length ? `Open questions:\n${input.triage.questions.ma
 2. List the decisions you need from the user, with your recommendation for each.
 3. Stop and wait for the user to confirm or adjust the plan.
 4. After the user confirms, hand off by creating an implementer agent in this same workspace with the Paseo create_agent tool: provider "${input.implementerProvider}"${input.implementerMode ? `, settings.modeId "${input.implementerMode}"` : ""}, labels {"role": "implementer"}, a short title, and an initialPrompt containing the ticket key, the agreed plan, the branch name \`${input.branch}\`, and the instruction to open the PR as a draft with "Jira: ${input.ticket.key}" in the description. Then tell the user the implementer has started.`;
+}
+
+export function batchedWakeMessage(input: {
+  url: string;
+  ciFailing: string | null;
+  readyForReview: boolean;
+  comments: Array<{ author: string; where: string; snippet: string; fromBot: boolean }>;
+  totalUnaddressed: number;
+}): string {
+  const lines: string[] = [`PR update for ${input.url} (batched):`];
+  if (input.ciFailing) lines.push(`- CI is failing on ${input.ciFailing.slice(0, 7)}. Inspect with \`gh pr checks ${input.url}\` and fix the root cause.`);
+  if (input.comments.length) {
+    lines.push(`- ${input.comments.length} new comment(s) need a response${input.totalUnaddressed > input.comments.length ? ` (${input.totalUnaddressed} unaddressed in total)` : ""}:`);
+    for (const c of input.comments.slice(0, 15)) lines.push(`  - @${c.author}${c.fromBot ? " (bot)" : ""} on ${c.where}: ${c.snippet}`);
+    lines.push(`  Get the full list with \`${PR_UNADDRESSED} ${input.url}\`.`);
+  }
+  if (input.readyForReview) lines.push(`- Checks are green and the PR is still a draft: mark it ready with \`gh pr ready ${input.url}\`.`);
+  lines.push("Follow the PR follow-up protocol from your instructions, then end your turn.");
+  return lines.join("\n");
 }

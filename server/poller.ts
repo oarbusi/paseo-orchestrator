@@ -15,7 +15,6 @@ import {
 } from "./config";
 import { run, tryRun } from "./exec";
 import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
-import { refreshBabysat } from "./babysit";
 import { addRepoToPaseo, localRepoRoot, worktreeRepoRoot } from "./projects";
 import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile } from "./profiles";
@@ -362,7 +361,6 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
       if (status.state === "MERGED" || status.state === "CLOSED") await cleanupClosed(paseo, key, entry, status.state);
     }
 
-    await refreshBabysat(paseo).catch((error) => console.error("[poller] babysat refresh:", error));
     const pruned = await pruneClosed(PRUNE_CLOSED_DAYS);
     if (pruned) console.log(`[poller] pruned ${pruned} entries closed more than ${PRUNE_CLOSED_DAYS} days ago`);
 

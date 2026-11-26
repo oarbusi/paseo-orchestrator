@@ -54,6 +54,10 @@ export interface BabysatEntry {
   ciLimitNotified?: boolean;
   closedNotified?: boolean;
   updatedAt: string;
+  /** Actionable triggers already delivered to the agent (e.g. "ci:<sha>", "c:<comment id>", "ready:<sha>"). */
+  woken?: string[];
+  /** Triggers waiting for the quiet period to end before one batched wake-up. */
+  pendingWake?: { first: string; last: string; triggers: string[] };
 }
 
 export type Effort = "quick" | "medium" | "needs-detail" | "non-coding";

@@ -87,11 +87,43 @@ export async function myLatestReview(repo: string, number: number, me: string): 
   return state || null;
 }
 
-export async function unaddressedCount(url: string): Promise<number | null> {
+export interface UnaddressedItem {
+  id: string;
+  /** Changes when a thread gets a new comment, so a follow-up reply re-triggers a wake-up. */
+  triggerKey: string;
+  author: string;
+  where: string;
+  snippet: string;
+  fromBot: boolean;
+}
+
+/** Threads and conversation comments still waiting for a response (see pr-unaddressed). */
+export async function unaddressedItems(url: string): Promise<UnaddressedItem[] | null> {
   const out = await tryRun(PR_UNADDRESSED, [url]);
   if (!out) return null;
-  const parsed = JSON.parse(out) as { threads: unknown[]; conversation: unknown[] };
-  return parsed.threads.length + parsed.conversation.length;
+  const parsed = JSON.parse(out) as {
+    threads: Array<{ id: string; path?: string; line?: number; fromBot?: boolean; comments: Array<{ author: string; body: string }> }>;
+    conversation: Array<{ id: string; author: string; body: string }>;
+  };
+  const firstLine = (s: string) => (s.split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 120);
+  return [
+    ...parsed.threads.map((t) => {
+      const last = t.comments[t.comments.length - 1];
+      return {
+        id: t.id,
+        triggerKey: `${t.id}#${t.comments.length}`,
+        author: last?.author ?? "unknown",
+        where: t.path ? `${t.path}${t.line ? `:${t.line}` : ""}` : "thread",
+        snippet: firstLine(last?.body ?? ""),
+        fromBot: Boolean(t.fromBot),
+      };
+    }),
+    ...parsed.conversation.map((c) => ({ id: c.id, triggerKey: c.id, author: c.author, where: "conversation", snippet: firstLine(c.body), fromBot: false })),
+  ];
+}
+
+export async function unaddressedCount(url: string): Promise<number | null> {
+  return (await unaddressedItems(url))?.length ?? null;
 }
 
 export async function prDiff(url: string): Promise<string> {
