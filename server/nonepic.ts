@@ -29,42 +29,66 @@ async function defaultBranch(root: string): Promise<string> {
   return head ? head.replace(/^origin\//, "") : "master";
 }
 
+/** True when the local branch exists and has no commits beyond origin/<base> (safe to delete). */
+async function branchIsDisposable(root: string, branch: string, base: string): Promise<boolean | null> {
+  if ((await tryRun("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], root)) === null) return null;
+  const ahead = (await tryRun("git", ["rev-list", "--count", `origin/${base}..refs/heads/${branch}`], root))?.trim();
+  return ahead === "0";
+}
+
 /**
- * Where a triage agent reads code: a plugin-owned worktree reset to the default branch when the repo
- * is a Paseo project, else an existing clone (read-only), else the fallback dir.
+ * A worktree workspace on the ticket's branch (always the Jira key). A leftover branch with no commits
+ * of its own is recreated from the latest default branch; one with work on it is checked out as is.
+ */
+async function ticketWorktree(paseo: PaseoApi, root: string, key: string, title: string) {
+  const base = await defaultBranch(root);
+  await tryRun("git", ["fetch", "origin", base], root);
+  const disposable = await branchIsDisposable(root, key, base);
+  if (disposable === true) {
+    await tryRun("git", ["worktree", "prune"], root);
+    await tryRun("git", ["branch", "-D", key], root);
+  }
+  const source =
+    disposable === false
+      ? ({ kind: "worktree", cwd: root, action: "checkout", refName: key } as const)
+      : ({ kind: "worktree", cwd: root, action: "branch-off", baseBranch: base, branchName: key } as const);
+  const workspace = await paseo.workspaces.create({ title: title.slice(0, 80), source });
+  return { workspace, base, reusedBranch: disposable === false };
+}
+
+/** Archive a triage worktree and delete its branch if triage left it without commits. */
+async function disposeTriageWorktree(paseo: PaseoApi, workspaceId: string, root: string | null, key: string): Promise<void> {
+  await paseo.workspaces.archive(workspaceId).catch((e) => console.error(`[nonepic] archive triage ${key}:`, e));
+  if (!root) return;
+  const base = await defaultBranch(root);
+  if ((await branchIsDisposable(root, key, base)) === true) {
+    await tryRun("git", ["worktree", "prune"], root);
+    await tryRun("git", ["branch", "-D", key], root);
+  }
+}
+
+/**
+ * Where a triage agent reads code: a temporary worktree on the ticket's branch when the repo is a
+ * Paseo project, else an existing clone (read-only), else the fallback dir.
  */
 async function triageLocation(
   paseo: PaseoApi,
   repo: string | null,
-): Promise<{ workspaceId?: string; cwd: string; note: string }> {
+  key: string,
+): Promise<{ workspaceId?: string; root?: string; cwd: string; note: string }> {
   const fallbackNote = `Local clones live under ${REPOS_DIR}; read them directly, or use read-only gh commands.`;
   if (!repo) return { cwd: FALLBACK_REVIEW_CWD, note: fallbackNote };
   const root = worktreesAllowed(repo) ? await localRepoRoot(paseo, repo) : null;
   if (root) {
-    const branch = await defaultBranch(root);
-    const existingId = (await loadState()).nonEpic.triageWorkspaces[repo];
-    let workspaceId = existingId;
-    let cwd: string | null = null;
-    if (existingId) {
-      const snapshot = await paseo.workspaces.ref(existingId).refresh().catch(() => null);
-      // An archived worktree is removed from disk, so existence of the directory is the liveness check.
-      if (snapshot?.workspaceDirectory && existsSync(snapshot.workspaceDirectory)) cwd = snapshot.workspaceDirectory;
-    }
-    if (!cwd) {
-      const workspace = await paseo.workspaces.create({
-        title: `Non-epic triage: ${repo.split("/")[1]}`,
-        source: { kind: "worktree", cwd: root, action: "branch-off", baseBranch: branch, branchName: "paseo-non-epic-triage" },
-      });
-      workspaceId = workspace.id;
-      cwd = workspace.directory ?? root;
-      await updateState((s) => {
-        s.nonEpic.triageWorkspaces[repo] = workspace.id;
-      });
-    }
-    // Plugin-owned and read-only: always triage against the latest default branch.
-    await tryRun("git", ["fetch", "origin", branch], cwd);
-    await tryRun("git", ["reset", "--hard", `origin/${branch}`], cwd);
-    return { workspaceId, cwd, note: `Your working directory is a clean checkout of ${repo} at origin/${branch}.` };
+    const { workspace, base, reusedBranch } = await ticketWorktree(paseo, root, key, `Triage ${key}`);
+    return {
+      workspaceId: workspace.id,
+      root,
+      cwd: workspace.directory ?? root,
+      note: reusedBranch
+        ? `Your working directory is ${repo} on the existing branch ${key} (it already has commits).`
+        : `Your working directory is a clean checkout of ${repo} at origin/${base}.`,
+    };
   }
   const clone = await findLocalClone(repo);
   if (clone) {
@@ -73,11 +97,15 @@ async function triageLocation(
   return { cwd: FALLBACK_REVIEW_CWD, note: `There is no local clone of ${repo}; use read-only gh commands to browse it. ${fallbackNote}` };
 }
 
-async function launchTriage(paseo: PaseoApi, ticket: JiraTicket, rank: number): Promise<string> {
+async function launchTriage(
+  paseo: PaseoApi,
+  ticket: JiraTicket,
+  rank: number,
+): Promise<{ agentId: string; workspaceId?: string; root?: string }> {
   const profile = await findProfile(paseo, RESEARCHER_PROFILE);
   if (!profile) throw new Error(`No agent profile named "${RESEARCHER_PROFILE}".`);
   const repo = mappedRepo(ticket.components);
-  const location = await triageLocation(paseo, repo);
+  const location = await triageLocation(paseo, repo, ticket.key);
   const options = {
     config: agentConfigFromProfile(profile),
     title: `Triage ${ticket.key}`.slice(0, 60),
@@ -86,10 +114,15 @@ async function launchTriage(paseo: PaseoApi, ticket: JiraTicket, rank: number): 
     metadata: { [META]: { role: "triage", ticket: ticket.key } },
     background: true,
   };
-  const agent = location.workspaceId
-    ? await paseo.workspaces.ref(location.workspaceId).agents.create(options)
-    : await paseo.agents.create({ ...options, cwd: location.cwd });
-  return agent.id;
+  try {
+    const agent = location.workspaceId
+      ? await paseo.workspaces.ref(location.workspaceId).agents.create(options)
+      : await paseo.agents.create({ ...options, cwd: location.cwd });
+    return { agentId: agent.id, workspaceId: location.workspaceId, root: location.root };
+  } catch (error) {
+    if (location.workspaceId) await disposeTriageWorktree(paseo, location.workspaceId, location.root ?? null, ticket.key);
+    throw error;
+  }
 }
 
 async function setTriage(key: string, patch: Partial<TicketTriage>): Promise<void> {
@@ -171,8 +204,8 @@ export async function runTriage(paseo: PaseoApi): Promise<{ started: boolean; me
   await Promise.all(
     toTriage.map(async ({ ticket, rank }) => {
       try {
-        const agentId = await launchTriage(paseo, ticket, rank);
-        await setTriage(ticket.key, { state: "running", agentId });
+        const launched = await launchTriage(paseo, ticket, rank);
+        await setTriage(ticket.key, { state: "running", agentId: launched.agentId, workspaceId: launched.workspaceId, root: launched.root });
       } catch (error) {
         await setTriage(ticket.key, { state: "failed", error: (error as Error).message });
       }
@@ -190,10 +223,10 @@ export async function retriage(paseo: PaseoApi, key: string): Promise<{ started:
   const entry = (await loadState()).nonEpic.tickets[key];
   if (!entry) return { started: false, message: "Unknown ticket." };
   const ticket = await getTicket(key);
-  const agentId = await launchTriage(paseo, ticket, entry.rank);
+  const launched = await launchTriage(paseo, ticket, entry.rank);
   await updateState((s) => {
     const t = s.nonEpic.tickets[key];
-    if (t) t.triage = { state: "running", agentId, basedOn: ticket.updated };
+    if (t) t.triage = { state: "running", agentId: launched.agentId, workspaceId: launched.workspaceId, root: launched.root, basedOn: ticket.updated };
     if (s.nonEpic.status === "idle") s.nonEpic.status = "triaging";
   });
   return { started: true, message: `Re-triaging ${key}.` };
@@ -236,6 +269,8 @@ export async function onTriageDone(paseo: PaseoApi, agentId: string, key: string
     }
   }
   await paseo.agents.ref(agentId).archive().catch(() => undefined);
+  if (entry.triage.workspaceId) await disposeTriageWorktree(paseo, entry.triage.workspaceId, entry.triage.root ?? null, key);
+  await setTriage(key, { workspaceId: undefined, root: undefined });
   await finishIfDone();
 }
 
@@ -262,11 +297,7 @@ export async function startTicket(paseo: PaseoApi, key: string): Promise<{ start
   const jiraNote = moved ? `assigned to you and moved to ${NON_EPIC.inProgressStatus}` : `assigned to you (no "${NON_EPIC.inProgressStatus}" transition available)`;
 
   const root = await addRepoToPaseo(paseo, repo);
-  const base = await defaultBranch(root);
-  const workspace = await paseo.workspaces.create({
-    title: `${key}: ${ticket.summary}`.slice(0, 80),
-    source: { kind: "worktree", cwd: root, action: "branch-off", baseBranch: base, branchName: key },
-  });
+  const { workspace } = await ticketWorktree(paseo, root, key, `${key}: ${ticket.summary}`);
   const triage = entry.triage;
   const agent = planFirst
     ? await workspace.agents.create({
