@@ -1,6 +1,6 @@
 import { MAX_REVIEW_ROUNDS } from "./config";
 import type { WorkDiff } from "./git";
-import { PR_REPLY, PR_UNADDRESSED } from "./scripts";
+import { PR_REPLY, PR_RESOLVE, PR_UNADDRESSED } from "./scripts";
 
 /** Appended to every implementer session. Describes what happens around it, not how to code. */
 export function implementerInstructions(): string {
@@ -13,7 +13,8 @@ After you open the draft PR and call subscribe_change_request with its URL, PR u
 2. Unaddressed comments: run \`${PR_UNADDRESSED} <url>\`. For each thread or conversation item, either:
    - fix it, push, then reply \`Fixed in <short-sha>: <one sentence on how>\`, or
    - reply with a short reason no change is needed.
-   Reply with \`${PR_REPLY} <url> <thread-id-or-comment-url> "<body>"\`. Push before replying so the SHA exists on the remote. Do not resolve threads; reviewers do that. If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
+   Reply with \`${PR_REPLY} <url> <thread-id-or-comment-url> "<body>"\`. Push before replying so the SHA exists on the remote.
+   Resolving: only threads started by a bot (\`fromBot: true\`) may be resolved, after you handled them: \`${PR_RESOLVE} <thread-id>\`. Never resolve threads started by people; reply and leave them for the original commenter to resolve (the script refuses them anyway). If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
 3. When all checks pass and the PR is still a draft, run \`gh pr ready <url>\`.
 4. When the PR is merged or closed, stop.
 If you receive "CI fix limit reached", stop pushing CI fixes until the user says otherwise.
