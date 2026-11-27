@@ -215,8 +215,9 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             {t.triage.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{t.triage.error}</Text> : null}
             {t.started ? <Text style={muted}>Jira: {t.started.jira} · started {timeAgo(t.started.at)}</Text> : null}
             {t.pr ? (
-              <Text style={body}>
+              <Text style={t.pr.state === "MERGED" ? { ...body, color: MERGED_PURPLE, fontWeight: "600" } : body}>
                 PR #{t.pr.number}: {t.pr.label}
+                {t.pr.state === "MERGED" ? " · close the ticket in Jira when you're ready" : ""}
                 {t.pr.state === "OPEN" && !t.pr.isDraft && t.pr.reviewDecision === "APPROVED" && !t.pr.readyToMerge ? " (approved)" : ""}
               </Text>
             ) : t.started ? (
@@ -245,7 +246,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               {t.pr ? (
                 <Button theme={theme} primary={t.pr.readyToMerge} label={`PR #${t.pr.number}`} onPress={() => void openExternalUrl(t.pr!.url)} />
               ) : null}
-              <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
+              <Button theme={theme} primary={t.pr?.state === "MERGED"} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {!t.started && t.triage.state !== "running" && t.triage.state !== "pending" ? (
                 <Button theme={theme} label="Re-triage" onPress={() => void act(`re:${t.key}`, () => retriageCall({ key: t.key }))} />
               ) : null}
