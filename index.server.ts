@@ -10,13 +10,23 @@ import { nonEpicHideRpc, nonEpicRetriageRpc, nonEpicStartRpc, nonEpicTriageRpc, 
 import { startDraft } from "./server/drafts";
 import { nonEpicView, retriage, runTriage, setTicketHidden, startTicket } from "./server/nonepic";
 import { registerNonEpicHooks } from "./server/nonepic-hooks";
+import { registerOncallHooks } from "./server/oncall/hooks";
+import { oncallView } from "./server/oncall/view";
+import {
+  addCover, approveAndMerge, approveAndMergeAllSafe, draftWeeklySummary, oncallTick, pickTicket, postReply,
+  removeCover, runJob, setWeek, startFix, syncOncall, toggleDuty, unpickTicket,
+} from "./server/oncall/core";
+import {
+  oncallCoverRpc, oncallDutyRpc, oncallMergeAllRpc, oncallMergeRpc, oncallPickRpc, oncallPostReplyRpc, oncallRunJobRpc,
+  oncallStartFixRpc, oncallSyncRpc, oncallUncoverRpc, oncallUnpickRpc, oncallViewRpc, oncallWeekRpc, oncallWeeklyRpc,
+} from "./shared/contracts";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
 
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
-  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server)];
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
   // Babysitting watcher: checks watched PRs and sends batched wake-ups (no LLM unless there is work).
@@ -65,7 +75,32 @@ export default function contribute(server: PluginServerContext) {
   server.handle(nonEpicStartRpc, ({ key }, { paseo }) => startTicket(paseo, key));
   server.handle(nonEpicHideRpc, ({ keys, hidden }) => setTicketHidden(keys, hidden));
 
+  // On-call: sync the HELP queue + dashboard every 30 minutes while on call (checked every 5).
+  const oncallTimer = setInterval(() => {
+    const paseo = getPaseo();
+    if (paseo) void oncallTick(paseo).catch((e) => console.error("[oncall] tick:", e));
+  }, 5 * 60 * 1000);
+  const withPaseo = <T,>(fn: (paseo: import("@getpaseo/client").PaseoApi) => Promise<T>) => (_input: unknown, { paseo }: { paseo: import("@getpaseo/client").PaseoApi }) => {
+    setPaseo(paseo);
+    return fn(paseo);
+  };
+  server.handle(oncallViewRpc, withPaseo((p) => oncallView(p)));
+  server.handle(oncallSyncRpc, withPaseo((p) => syncOncall(p, { force: true })));
+  server.handle(oncallWeekRpc, ({ on }) => setWeek(on));
+  server.handle(oncallCoverRpc, ({ day }) => addCover(day));
+  server.handle(oncallUncoverRpc, ({ from }) => removeCover(from));
+  server.handle(oncallPickRpc, ({ key }, { paseo }) => pickTicket(paseo, key));
+  server.handle(oncallUnpickRpc, ({ key }) => unpickTicket(key));
+  server.handle(oncallRunJobRpc, (input, { paseo }) => runJob(paseo, input));
+  server.handle(oncallPostReplyRpc, ({ jobId, body }) => postReply(jobId, body));
+  server.handle(oncallStartFixRpc, ({ jobId }, { paseo }) => startFix(paseo, jobId));
+  server.handle(oncallMergeRpc, ({ url }) => approveAndMerge(url));
+  server.handle(oncallMergeAllRpc, () => approveAndMergeAllSafe());
+  server.handle(oncallDutyRpc, ({ index, done }) => toggleDuty(index, done));
+  server.handle(oncallWeeklyRpc, withPaseo((p) => draftWeeklySummary(p)));
+
   return () => {
+    clearInterval(oncallTimer);
     clearInterval(watcher);
     stopPoller();
     for (const remove of removers) remove();

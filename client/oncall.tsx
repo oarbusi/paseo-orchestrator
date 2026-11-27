@@ -1,0 +1,510 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { ScrollView, Text, View } from "react-native";
+import {
+  oncallCoverRpc,
+  oncallDutyRpc,
+  oncallMergeAllRpc,
+  oncallMergeRpc,
+  oncallPickRpc,
+  oncallPostReplyRpc,
+  oncallRunJobRpc,
+  oncallStartFixRpc,
+  oncallSyncRpc,
+  oncallUncoverRpc,
+  oncallUnpickRpc,
+  oncallViewRpc,
+  oncallWeekRpc,
+  oncallWeeklyRpc,
+  type OncallJobView,
+} from "../shared/contracts";
+import { Button, Chip, timeAgo } from "./reviews";
+
+const KEY = ["orchestrator", "oncall"];
+
+function useOncall() {
+  const view = useRpc(oncallViewRpc);
+  return useQuery({
+    queryKey: KEY,
+    queryFn: () => view({}),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      const running = d && [...d.help, ...d.issues, ...d.botPrs, ...d.tests, ...d.security].some((x) => x.job?.state === "running");
+      return running ? 10_000 : 60_000;
+    },
+  });
+}
+
+type Theme = PluginTheme;
+
+function Card({ theme, compact, accent, children }: { theme: Theme; compact: boolean; accent?: string; children: ReactNode }) {
+  return (
+    <View
+      style={{
+        backgroundColor: theme.colors.surface1,
+        borderWidth: 1,
+        borderColor: accent ?? theme.colors.border,
+        borderLeftWidth: accent ? 4 : 1,
+        borderRadius: 12,
+        padding: compact ? 12 : 16,
+        gap: 8,
+      }}
+    >
+      {children}
+    </View>
+  );
+}
+
+function SectionTitle({ theme, title, right }: { theme: Theme; title: string; right?: ReactNode }) {
+  return (
+    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700" }}>{title}</Text>
+      {right}
+    </View>
+  );
+}
+
+function jobChip(job: OncallJobView, theme: Theme, idle = "Not analyzed"): { label: string; color: string } {
+  if (!job) return { label: idle, color: theme.colors.foregroundMuted };
+  if (job.merged) return { label: "Merged", color: "#8957e5" };
+  if (job.state === "running") return { label: "Analyzing…", color: theme.colors.foregroundMuted };
+  if (job.state === "failed") return { label: "Analysis failed", color: theme.colors.statusDanger };
+  if (job.posted) return { label: "Replied", color: theme.colors.statusSuccess };
+  if (job.fix) return { label: "Fix in progress", color: theme.colors.accent };
+  if (job.triage?.reply) return { label: "Draft ready", color: theme.colors.statusWarning };
+  return { label: "Analyzed", color: theme.colors.statusSuccess };
+}
+
+export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
+  const { data, isLoading, error, refetch, isFetching } = useOncall();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [pickKey, setPickKey] = useState("");
+  const [coverDay, setCoverDay] = useState("");
+
+  const calls = {
+    sync: useRpc(oncallSyncRpc),
+    week: useRpc(oncallWeekRpc),
+    cover: useRpc(oncallCoverRpc),
+    uncover: useRpc(oncallUncoverRpc),
+    pick: useRpc(oncallPickRpc),
+    unpick: useRpc(oncallUnpickRpc),
+    runJob: useRpc(oncallRunJobRpc),
+    post: useRpc(oncallPostReplyRpc),
+    fix: useRpc(oncallStartFixRpc),
+    merge: useRpc(oncallMergeRpc),
+    mergeAll: useRpc(oncallMergeAllRpc),
+    duty: useRpc(oncallDutyRpc),
+    weekly: useRpc(oncallWeeklyRpc),
+  };
+
+  async function act(id: string, fn: () => Promise<{ ok: boolean; message: string; agentId?: string }>, openAgent = false) {
+    setBusy(id);
+    try {
+      const r = await fn();
+      toast.show(r.message, { variant: r.ok ? "success" : "warning" });
+      if (openAgent && r.ok && r.agentId && navigation) navigation.openAgent({ agentId: r.agentId });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(null);
+      await queryClient.invalidateQueries({ queryKey: KEY });
+    }
+  }
+
+  const pad = layout.compact ? 16 : 24;
+  const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
+  const body = { color: theme.colors.foreground, fontSize: 14 };
+  const inputStyle = {
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface0,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  };
+
+  if (isLoading || !data) {
+    return (
+      <View style={{ flex: 1, padding: pad, backgroundColor: theme.colors.surface0 }}>
+        <Text style={muted}>{error ? (error as Error).message : "Loading on-call…"}</Text>
+      </View>
+    );
+  }
+
+  const statusChip =
+    data.status === "on-call"
+      ? { label: "On call now", color: theme.colors.statusSuccess }
+      : data.status === "covering"
+        ? { label: "Covering now", color: theme.colors.statusSuccess }
+        : data.status === "week-off-hours"
+          ? { label: `On call this week (outside ${data.hours})`, color: theme.colors.statusWarning }
+          : { label: "Not on call", color: theme.colors.foregroundMuted };
+  const safeCount = data.botPrs.filter((p) => p.safe && !p.job?.merged).length;
+
+  function AgentButton({ job }: { job: OncallJobView }) {
+    const id = job?.fix?.agentId ?? job?.agentId;
+    return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id })} /> : null;
+  }
+
+  function Analysis({ id, job }: { id: string; job: OncallJobView }) {
+    const text = job?.triage?.analysis || job?.text;
+    if (!text || job?.state !== "done") return null;
+    const open = expanded[id];
+    return (
+      <View style={{ gap: 6 }}>
+        <Button theme={theme} label={open ? "Hide analysis" : "Show analysis"} onPress={() => setExpanded((e) => ({ ...e, [id]: !open }))} />
+        {open ? <Markdown>{text}</Markdown> : null}
+      </View>
+    );
+  }
+
+  function Triage({ id, job, destination }: { id: string; job: OncallJobView; destination: "jira" | "github" }) {
+    const t = job?.triage;
+    if (!t || job?.state !== "done") return job?.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{job.error}</Text> : null;
+    const missing = t.requiredInfo.filter((r) => r.status !== "provided");
+    const draft = drafts[id] ?? t.reply?.body ?? "";
+    return (
+      <View style={{ gap: 8 }}>
+        <Text style={body}>{t.summary}</Text>
+        <Text style={muted}>
+          {t.product} · waiting on {t.waitingOn} · {t.confidence} confidence{t.repo ? ` · ${t.repo}` : ""}
+        </Text>
+        {missing.length ? (
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>
+            Missing info: {missing.map((m) => `${m.item}${m.status === "partial" ? " (partial)" : ""}`).join(", ")}
+          </Text>
+        ) : null}
+        {t.nextActions.length ? <Text style={body}>Next: {t.nextActions.join(" · ")}</Text> : null}
+        {t.reply && !job.posted ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ ...muted, fontWeight: "600" }}>
+              Draft {destination === "jira" ? "Jira" : "public GitHub"} reply (edit before posting)
+            </Text>
+            <TextInput
+              value={draft}
+              onChangeText={(v) => setDrafts((d) => ({ ...d, [id]: v }))}
+              multiline
+              style={{ ...inputStyle, minHeight: 110, textAlignVertical: "top" }}
+            />
+          </View>
+        ) : null}
+        {job.posted ? <Text style={muted}>Replied {timeAgo(job.posted.at)}</Text> : null}
+        <Analysis id={id} job={job} />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
+      {/* Status and schedule */}
+      <Card theme={theme} compact={layout.compact}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>On-call · week of {data.week}</Text>
+          <Chip label={statusChip.label} color={statusChip.color} theme={theme} />
+        </View>
+        <Text style={muted}>
+          Mon–Fri {data.hours}. Automatic triage runs only while you are on call or covering.
+          {data.helpLastPoll ? ` HELP queue checked ${timeAgo(data.helpLastPoll)}.` : ""}
+          {data.dashboard?.updated ? ` Dashboard published ${data.dashboard.updated}.` : ""}
+        </Text>
+        {data.helpError ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>HELP queue: {data.helpError}</Text> : null}
+        {data.dashboard?.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>Dashboard: {data.dashboard.error}</Text> : null}
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <Button
+            theme={theme}
+            primary={!data.thisWeek}
+            label={data.thisWeek ? "Not on call this week" : "I'm on call this week"}
+            onPress={() => void act("week", () => calls.week({ on: !data.thisWeek }))}
+          />
+          <Button theme={theme} label="Cover rest of today" onPress={() => void act("cover", () => calls.cover({}))} />
+          <TextInput
+            value={coverDay}
+            onChangeText={setCoverDay}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            autoCapitalize="none"
+            style={{ ...inputStyle, width: 130 }}
+          />
+          <Button theme={theme} label="Cover that day" onPress={() => coverDay && void act("coverday", () => calls.cover({ day: coverDay }))} />
+          <Button theme={theme} label={busy === "sync" || isFetching ? "Refreshing…" : "Refresh now"} onPress={() => void act("sync", () => calls.sync({}))} />
+        </View>
+        {data.covers.map((c) => (
+          <View key={c.from} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+            <Text style={muted}>
+              Covering {new Date(c.from).toLocaleString()} → {new Date(c.until).toLocaleTimeString()}
+            </Text>
+            <Button theme={theme} label="Remove" onPress={() => void act("uncover", () => calls.uncover({ from: c.from }))} />
+          </View>
+        ))}
+        {data.startHere ? <Text style={body}>Start here: {data.startHere}</Text> : null}
+      </Card>
+
+      {/* HELP */}
+      <SectionTitle theme={theme} title={`HELP & priority tickets (${data.help.length})`} />
+      <Text style={muted}>Needs Triage / Ready for Work, unassigned, yours or the team's, plus tickets you pick up.</Text>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <TextInput
+          value={pickKey}
+          onChangeText={setPickKey}
+          placeholder="Pick up a ticket, e.g. HELP-103463"
+          placeholderTextColor={theme.colors.foregroundMuted}
+          autoCapitalize="characters"
+          style={{ ...inputStyle, flex: 1 }}
+        />
+        <Button
+          theme={theme}
+          primary
+          label={busy === "pick" ? "Picking up…" : "Pick up"}
+          onPress={() => pickKey.trim() && void act("pick", async () => {
+            const r = await calls.pick({ key: pickKey });
+            if (r.ok) setPickKey("");
+            return r;
+          })}
+        />
+      </View>
+      {data.help.length === 0 ? <Text style={muted}>No HELP tickets need you.</Text> : null}
+      {data.help.map((t) => {
+        const id = `help:${t.key}`;
+        const chip = jobChip(t.job, theme, "Not triaged");
+        return (
+          <Card key={t.key} theme={theme} compact={layout.compact} accent={t.job?.triage?.reply && !t.job.posted ? theme.colors.statusWarning : undefined}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {t.key} · {t.priority} · {t.status} · {t.assignee ?? "unassigned"}
+                  {t.picked ? " · picked up" : ""}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{t.summary}</Text>
+              </View>
+              <Chip label={chip.label} color={chip.color} theme={theme} />
+            </View>
+            <Triage id={id} job={t.job} destination="jira" />
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {t.job?.triage?.reply && !t.job.posted ? (
+                <Button
+                  theme={theme}
+                  primary
+                  label={busy === `post:${id}` ? "Posting…" : "Post reply to Jira"}
+                  onPress={() => void act(`post:${id}`, () => calls.post({ jobId: id, body: drafts[id] ?? t.job!.triage!.reply!.body }))}
+                />
+              ) : null}
+              {t.job?.triage?.fixable && !t.job.fix ? (
+                <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
+              ) : null}
+              <AgentButton job={t.job} />
+              <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
+              {t.job?.state !== "running" ? (
+                <Button theme={theme} label={t.job ? "Re-triage" : "Triage"} onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "help-triage", target: t.key }))} />
+              ) : null}
+              {t.picked ? <Button theme={theme} label="Stop tracking" onPress={() => void act(`unpick:${t.key}`, () => calls.unpick({ key: t.key }))} /> : null}
+            </View>
+          </Card>
+        );
+      })}
+
+      {/* Linked GitHub issues */}
+      <SectionTitle theme={theme} title={`Linked GitHub issues (${data.issues.length})`} />
+      {data.issues.map((i) => {
+        const id = `issue:${i.url}`;
+        const chip = jobChip(i.job, theme, "Not triaged");
+        return (
+          <Card key={i.url} theme={theme} compact={layout.compact} accent={i.job?.triage?.reply && !i.job.posted ? theme.colors.statusWarning : undefined}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {i.label} · {i.tickets.map((t) => t.key).join(", ")} · {i.status}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{i.description}</Text>
+              </View>
+              <Chip label={chip.label} color={chip.color} theme={theme} />
+            </View>
+            <Triage id={id} job={i.job} destination="github" />
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {i.job?.triage?.reply && !i.job.posted ? (
+                <Button
+                  theme={theme}
+                  primary
+                  label={busy === `post:${id}` ? "Posting…" : "Post reply on GitHub"}
+                  onPress={() => void act(`post:${id}`, () => calls.post({ jobId: id, body: drafts[id] ?? i.job!.triage!.reply!.body }))}
+                />
+              ) : null}
+              {i.job?.triage?.fixable && !i.job.fix ? (
+                <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
+              ) : null}
+              <AgentButton job={i.job} />
+              <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(i.url)} />
+              {i.job?.state !== "running" ? (
+                <Button theme={theme} label={i.job ? "Re-triage" : "Triage"} onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "issue-triage", target: i.url }))} />
+              ) : null}
+            </View>
+          </Card>
+        );
+      })}
+
+      {/* Bot PRs */}
+      <SectionTitle
+        theme={theme}
+        title={`Bot PRs (${data.botPrs.length})`}
+        right={
+          safeCount > 0 ? (
+            <Button
+              theme={theme}
+              primary
+              label={busy === "mergeall" ? "Merging…" : `Approve & merge all safe (${safeCount})`}
+              onPress={() => void act("mergeall", () => calls.mergeAll({}))}
+            />
+          ) : undefined
+        }
+      />
+      <Text style={muted}>Safe = bucket safe/easy with passing CI; re-checked live before approving. cluster-first PRs wait for the cluster update.</Text>
+      {data.botPrs.map((p) => {
+        const id = `pr:${p.url}`;
+        const chip = p.job?.merged ? jobChip(p.job, theme) : p.safe ? { label: "Safe", color: theme.colors.statusSuccess } : jobChip(p.job, theme, p.bucket || "unknown");
+        const recommendation = /RECOMMENDATION:\s*(MERGE|FIX|WAIT)/i.exec(p.job?.text ?? "")?.[1];
+        return (
+          <Card key={p.url} theme={theme} compact={layout.compact} accent={p.job?.merged ? "#8957e5" : p.safe ? theme.colors.statusSuccess : undefined}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {p.label} · {p.bucket} · CI {p.ci} · {p.size} · opened {p.opened}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{p.title}</Text>
+                {p.notes ? <Text style={muted}>{p.notes}</Text> : null}
+                {recommendation ? <Text style={body}>Agent recommends: {recommendation.toLowerCase()}</Text> : null}
+              </View>
+              <Chip label={chip.label} color={chip.color} theme={theme} />
+            </View>
+            <Analysis id={id} job={p.job} />
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {p.safe && !p.job?.merged ? (
+                <Button theme={theme} primary label={busy === `merge:${id}` ? "Merging…" : "Approve & merge"} onPress={() => void act(`merge:${id}`, () => calls.merge({ url: p.url }))} />
+              ) : null}
+              {!p.job?.merged && p.job?.state !== "running" && p.bucket !== "cluster-first" ? (
+                <Button theme={theme} label={p.job ? "Re-analyze" : "Analyze"} onPress={() => void act(`an:${id}`, () => calls.runJob({ kind: "botpr-analysis", target: p.url }))} />
+              ) : null}
+              <AgentButton job={p.job} />
+              <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(p.url)} />
+            </View>
+          </Card>
+        );
+      })}
+
+      {/* Security */}
+      <SectionTitle theme={theme} title={`Security alerts (${data.security.length})`} />
+      {data.security.map((s) => {
+        const chip = jobChip(s.job, theme);
+        return (
+          <Card key={s.key} theme={theme} compact={layout.compact}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={muted}>
+                  {s.repo} · {s.scope} · {s.severity} · since {s.firstOpened}
+                </Text>
+                <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{s.description}</Text>
+              </View>
+              <Chip label={chip.label} color={chip.color} theme={theme} />
+            </View>
+            <Analysis id={`sec:${s.key}`} job={s.job} />
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+              {s.job?.state !== "running" ? (
+                <Button theme={theme} label={s.job ? "Re-analyze" : "Analyze"} onPress={() => void act(`sec:${s.key}`, () => calls.runJob({ kind: "security-analysis", target: s.key }))} />
+              ) : null}
+              <AgentButton job={s.job} />
+              {s.scopeUrl ? <Button theme={theme} label="Alerts" onPress={() => void openExternalUrl(s.scopeUrl!)} /> : null}
+              {s.ruleUrl ? <Button theme={theme} label="Advisory" onPress={() => void openExternalUrl(s.ruleUrl!)} /> : null}
+            </View>
+          </Card>
+        );
+      })}
+
+      {/* Test suite */}
+      <SectionTitle theme={theme} title="Nightly test suite" />
+      {data.tests.map((t) => {
+        const noise = t.status.includes("🟡") || t.status.includes("🟢");
+        return (
+          <Card key={t.runUrl || t.date} theme={theme} compact={layout.compact} accent={noise ? undefined : theme.colors.statusDanger}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+              <Text style={body}>
+                {t.status} {t.date} · {t.summary}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {!noise && t.job?.state !== "running" ? (
+                  <Button theme={theme} label={t.job ? "Re-investigate" : "Investigate"} onPress={() => void act(`test:${t.runUrl}`, () => calls.runJob({ kind: "test-investigation", target: t.runUrl }))} />
+                ) : null}
+                {t.job?.state === "running" ? <Text style={muted}>Investigating…</Text> : null}
+                <AgentButton job={t.job} />
+                {t.runUrl ? <Button theme={theme} label="Run" onPress={() => void openExternalUrl(t.runUrl)} /> : null}
+              </View>
+            </View>
+            <Analysis id={`test:${t.runUrl}`} job={t.job} />
+          </Card>
+        );
+      })}
+
+      {/* Human PRs */}
+      {data.humanPrsSummary ? (
+        <>
+          <SectionTitle theme={theme} title="Human PRs" />
+          <Text style={muted}>{data.humanPrsSummary} Reviews requested from you are handled on the PR reviews page.</Text>
+        </>
+      ) : null}
+
+      {/* Manual duties */}
+      <SectionTitle
+        theme={theme}
+        title="Manual duties"
+        right={
+          <Button
+            theme={theme}
+            label={data.weekly?.state === "running" ? "Drafting…" : data.weekly ? "Redraft weekly summary" : "Draft weekly summary"}
+            onPress={() => data.weekly?.state !== "running" && void act("weekly", () => calls.weekly({}))}
+          />
+        }
+      />
+      {data.duties.map((d) => (
+        <View key={d.index} style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
+          <Button theme={theme} primary={d.done} label={d.done ? "✓" : "○"} onPress={() => void act(`duty:${d.index}`, () => calls.duty({ index: d.index, done: !d.done }))} />
+          <Text style={{ ...body, flex: 1, opacity: d.done ? 0.6 : 1 }}>{d.text}</Text>
+        </View>
+      ))}
+      {data.weekly?.state === "done" && data.weekly.text ? (
+        <Card theme={theme} compact={layout.compact}>
+          <Text style={{ ...muted, fontWeight: "600" }}>Weekly summary draft (copy into the on-call document)</Text>
+          <Markdown>{data.weekly.text}</Markdown>
+        </Card>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+export function OncallSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const { data } = useOncall();
+  const active = data?.status === "on-call" || data?.status === "covering";
+  const pending = data
+    ? data.help.filter((t) => t.job?.triage?.reply && !t.job.posted).length +
+      data.issues.filter((i) => i.job?.triage?.reply && !i.job.posted).length +
+      data.botPrs.filter((p) => p.safe && !p.job?.merged).length
+    : 0;
+  return (
+    <SidebarRow
+      icon="Siren"
+      active={currentScreen?.screenId === "oncall"}
+      onPress={() => openScreen({ screenId: "oncall" })}
+      trailing={
+        active ? (
+          <View style={{ backgroundColor: pending ? theme.colors.statusWarning : theme.colors.statusSuccess, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 1 }}>
+            <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>{pending ? pending : "on"}</Text>
+          </View>
+        ) : undefined
+      }
+    />
+  );
+}

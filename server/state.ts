@@ -109,6 +109,71 @@ export interface NonEpicState {
   tickets: Record<string, TicketEntry>;
 }
 
+export interface OncallHelpItem {
+  key: string;
+  url: string;
+  summary: string;
+  status: string;
+  priority: string;
+  type: string;
+  assignee: string | null;
+  reporter: string | null;
+  updated: string;
+  /** Picked up manually by key (tracked regardless of status/assignee). */
+  picked: boolean;
+  /** Still in the live queue (or picked); false once it left both. */
+  active: boolean;
+}
+
+export interface OncallTriage {
+  summary: string;
+  waitingOn: "team" | "reporter" | "unclear";
+  confidence: "low" | "medium" | "high";
+  product: string;
+  requiredInfo: Array<{ item: string; status: "provided" | "partial" | "missing" }>;
+  analysis: string;
+  reply: { destination: "jira" | "github"; target: string; body: string } | null;
+  nextActions: string[];
+  fixable: boolean;
+  repo: string | null;
+}
+
+export type OncallJobKind = "help-triage" | "issue-triage" | "botpr-analysis" | "test-investigation" | "security-analysis" | "weekly-summary";
+
+export interface OncallJob {
+  id: string;
+  kind: OncallJobKind;
+  /** HELP key, GitHub URL, run URL… */
+  target: string;
+  title: string;
+  state: "running" | "done" | "failed";
+  agentId?: string;
+  /** Version the job was based on (ticket updated time, CI state…); a change re-runs auto jobs. */
+  basedOn?: string;
+  startedAt: string;
+  text?: string;
+  triage?: OncallTriage;
+  error?: string;
+  posted?: { url: string; at: string };
+  fix?: { agentId: string; branch: string; at: string };
+  merged?: { at: string; message: string };
+}
+
+export interface OncallState {
+  /** Mondays (YYYY-MM-DD) of weeks the user is on call. */
+  weeks: string[];
+  /** Extra coverage windows (ISO datetimes), e.g. covering for a teammate. */
+  covers: Array<{ from: string; until: string }>;
+  picked: string[];
+  help: { lastPoll?: string; error?: string; items: Record<string, OncallHelpItem> };
+  dashboard?: { fetchedAt: string; updated: string | null; sha: string | null; error?: string };
+  jobs: Record<string, OncallJob>;
+  /** Manual duty checkboxes per on-call week (Monday → duty index → done). */
+  duties: Record<string, Record<string, boolean>>;
+  /** What happened, for the weekly summary. */
+  activity: Array<{ at: string; text: string }>;
+}
+
 export interface PollerState {
   /** Keyed by "owner/repo#number". */
   reviewed: Record<string, ReviewedEntry>;
@@ -117,7 +182,10 @@ export interface PollerState {
   /** Reviewer-vs-you agreement for entries already pruned. */
   calibration: { compared: number; agreed: number };
   nonEpic: NonEpicState;
+  oncall: OncallState;
 }
+
+const EMPTY_ONCALL: OncallState = { weeks: [], covers: [], picked: [], help: { items: {} }, jobs: {}, duties: {}, activity: [] };
 
 const EMPTY_NON_EPIC: NonEpicState = { status: "idle", order: [], tickets: {} };
 
@@ -129,9 +197,10 @@ export async function loadState(): Promise<PollerState> {
       babysat: parsed.babysat ?? {},
       calibration: parsed.calibration ?? { compared: 0, agreed: 0 },
       nonEpic: { ...EMPTY_NON_EPIC, ...(parsed.nonEpic ?? {}) },
+      oncall: { ...EMPTY_ONCALL, ...(parsed.oncall ?? {}) },
     };
   } catch {
-    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC } };
+    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC }, oncall: { ...EMPTY_ONCALL } };
   }
 }
 

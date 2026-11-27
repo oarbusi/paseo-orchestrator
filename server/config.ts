@@ -80,6 +80,27 @@ export const COMPONENT_REPOS: Record<string, string> = {
   "CloudFormation-PI": "mongodb/mongodbatlas-cloudformation-resources",
 };
 
+/** On-call (HELP rota). */
+export const ONCALL = {
+  /** Mon–Fri working hours, local time. */
+  startHour: 9,
+  endHour: 18,
+  boardId: 2826,
+  helpQuickFilterId: 23880,
+  /** Board columns that mean "not picked up yet". */
+  columns: ["Needs Triage", "Ready for Work"],
+  /** Team account tickets may be assigned to while unowned. */
+  teamAssignee: "apix-devops-integrations-escalation",
+  triageLabel: "apix-ai-triage",
+  pollIntervalMs: 30 * 60 * 1000,
+  dashboardRepo: "mongodb-labs/apix-ai",
+  dashboardPath: "oncall/generated/dashboard.md",
+  triagePolicyPath: "oncall/skills/oncall-triage/references/triage-policy.md",
+  dependencySkillPath: "oncall/skills/oncall-dependency-prs/SKILL.md",
+  /** Bot PR buckets that may be approved and merged in one click when CI passes. */
+  safeBuckets: ["safe", "easy"],
+};
+
 export const RESEARCHER_PROFILE = "Researcher";
 export const PLANNER_PROFILE = "Planner";
 
