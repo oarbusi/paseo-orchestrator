@@ -12,6 +12,7 @@ import {
   worktreesAllowed,
 } from "./config";
 import { tryRun } from "./exec";
+import { rollupCi } from "./github";
 import { assignToMe, getTicket, topColumnTickets, transitionTo, type JiraTicket } from "./jira";
 import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile, providerString } from "./profiles";
@@ -343,6 +344,65 @@ export async function setTicketHidden(keys: string[], hidden: boolean): Promise<
   return { ok: true };
 }
 
+export interface TicketPr {
+  url: string;
+  number: number;
+  state: "OPEN" | "MERGED" | "CLOSED";
+  isDraft: boolean;
+  ci: "SUCCESS" | "FAILURE" | "PENDING" | "NONE";
+  reviewDecision: string | null;
+  /** GitHub mergeStateStatus: CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, HAS_HOOKS, DRAFT, UNKNOWN. */
+  mergeState: string;
+  /** Short human status, e.g. "Ready to merge", "Waiting for review", "CI failing". */
+  label: string;
+  readyToMerge: boolean;
+}
+
+const prCache = new Map<string, { at: number; pr: TicketPr | null }>();
+const PR_TTL_MS = 5 * 60 * 1000;
+
+function prLabel(pr: Omit<TicketPr, "label" | "readyToMerge">): { label: string; readyToMerge: boolean } {
+  if (pr.state === "MERGED") return { label: "Merged", readyToMerge: false };
+  if (pr.state === "CLOSED") return { label: "Closed without merging", readyToMerge: false };
+  if (pr.isDraft) return { label: pr.ci === "FAILURE" ? "Draft · CI failing" : "Draft", readyToMerge: false };
+  if (pr.mergeState === "CLEAN" || pr.mergeState === "HAS_HOOKS") return { label: "Ready to merge", readyToMerge: true };
+  if (pr.mergeState === "UNSTABLE") return { label: "Mergeable (optional checks failing)", readyToMerge: true };
+  if (pr.mergeState === "DIRTY") return { label: "Merge conflicts", readyToMerge: false };
+  if (pr.mergeState === "BEHIND") return { label: "Behind base branch", readyToMerge: false };
+  if (pr.ci === "FAILURE") return { label: "CI failing", readyToMerge: false };
+  if (pr.ci === "PENDING") return { label: "CI running", readyToMerge: false };
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return { label: "Changes requested", readyToMerge: false };
+  if (pr.reviewDecision === "REVIEW_REQUIRED") return { label: "Waiting for review", readyToMerge: false };
+  return { label: "Open", readyToMerge: false };
+}
+
+/** The PR opened from the ticket's branch (always the Jira key), cached for a few minutes. */
+async function ticketPr(repo: string, branch: string): Promise<TicketPr | null> {
+  const key = `${repo}:${branch}`;
+  const cached = prCache.get(key);
+  if (cached && Date.now() - cached.at < PR_TTL_MS) return cached.pr;
+  const out = await tryRun("gh", [
+    "pr", "list", "-R", repo, "--head", branch, "--state", "all", "--limit", "1",
+    "--json", "number,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup",
+  ]);
+  let pr: TicketPr | null = null;
+  const raw = out ? (JSON.parse(out) as Array<Record<string, unknown>>)[0] : undefined;
+  if (raw) {
+    const base = {
+      url: raw.url as string,
+      number: raw.number as number,
+      state: raw.state as TicketPr["state"],
+      isDraft: Boolean(raw.isDraft),
+      ci: rollupCi(raw.statusCheckRollup as Parameters<typeof rollupCi>[0]),
+      reviewDecision: (raw.reviewDecision as string) || null,
+      mergeState: (raw.mergeStateStatus as string) ?? "UNKNOWN",
+    };
+    pr = { ...base, ...prLabel(base) };
+  }
+  prCache.set(key, { at: Date.now(), pr });
+  return pr;
+}
+
 export async function nonEpicView() {
   const { nonEpic } = await loadState();
   const tickets = nonEpic.order.map((k) => nonEpic.tickets[k]).filter(Boolean);
@@ -353,7 +413,7 @@ export async function nonEpicView() {
     runAt: nonEpic.runAt ?? null,
     total: nonEpic.total ?? null,
     error: nonEpic.error ?? null,
-    tickets: [...tickets, ...startedElsewhere].map((t) => ({
+    tickets: await Promise.all([...tickets, ...startedElsewhere].map(async (t) => ({
       key: t.key,
       url: t.url,
       rank: t.rank,
@@ -376,6 +436,7 @@ export async function nonEpicView() {
         error: t.triage.error ?? null,
       },
       started: t.started ? { at: t.started.at, mode: t.started.mode, agentId: t.started.agentId, jira: t.started.jira } : null,
-    })),
+      pr: t.started ? await ticketPr(t.started.repo, t.key) : null,
+    }))),
   };
 }

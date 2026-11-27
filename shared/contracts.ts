@@ -150,6 +150,20 @@ export const ticketSchema = z.object({
   started: z
     .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
     .nullable(),
+  /** PR opened from the ticket's branch, once there is one. */
+  pr: z
+    .object({
+      url: z.string(),
+      number: z.number(),
+      state: z.enum(["OPEN", "MERGED", "CLOSED"]),
+      isDraft: z.boolean(),
+      ci: z.enum(["SUCCESS", "FAILURE", "PENDING", "NONE"]),
+      reviewDecision: z.string().nullable(),
+      mergeState: z.string(),
+      label: z.string(),
+      readyToMerge: z.boolean(),
+    })
+    .nullable(),
 });
 export type Ticket = z.infer<typeof ticketSchema>;
 

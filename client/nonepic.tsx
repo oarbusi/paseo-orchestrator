@@ -26,7 +26,22 @@ export function useNonEpic() {
   });
 }
 
+const MERGED_PURPLE = "#8957e5";
+
+function prChip(t: Ticket, theme: PluginTheme): { label: string; color: string } | null {
+  const pr = t.pr;
+  if (!pr) return null;
+  if (pr.state === "MERGED") return { label: "Merged", color: MERGED_PURPLE };
+  if (pr.state === "CLOSED") return { label: "PR closed", color: theme.colors.foregroundMuted };
+  if (pr.readyToMerge) return { label: pr.label, color: theme.colors.statusSuccess };
+  if (pr.isDraft) return { label: pr.label, color: theme.colors.foregroundMuted };
+  if (/failing|conflicts|changes requested/i.test(pr.label)) return { label: pr.label, color: theme.colors.statusDanger };
+  return { label: pr.label, color: theme.colors.statusWarning };
+}
+
 function effortChip(t: Ticket, theme: PluginTheme): { label: string; color: string } {
+  const fromPr = prChip(t, theme);
+  if (fromPr) return fromPr;
   if (t.started) return { label: t.started.mode === "plan" ? "Planning" : "Started", color: theme.colors.accent };
   switch (t.triage.state) {
     case "pending":
@@ -138,9 +153,22 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             style={{
               backgroundColor: theme.colors.surface1,
               borderWidth: 1,
-              borderColor: isSelected ? theme.colors.accent : t.started ? theme.colors.accent : theme.colors.border,
-              borderLeftWidth: t.triage.effort === "quick" && !t.started ? 4 : 1,
-              borderLeftColor: t.triage.effort === "quick" && !t.started ? theme.colors.statusSuccess : undefined,
+              borderColor: isSelected
+                ? theme.colors.accent
+                : t.pr?.state === "MERGED"
+                  ? MERGED_PURPLE
+                  : t.pr?.readyToMerge
+                    ? theme.colors.statusSuccess
+                    : t.started
+                      ? theme.colors.accent
+                      : theme.colors.border,
+              borderLeftWidth: (t.triage.effort === "quick" && !t.started) || t.pr?.readyToMerge || t.pr?.state === "MERGED" ? 4 : 1,
+              borderLeftColor:
+                t.pr?.state === "MERGED"
+                  ? MERGED_PURPLE
+                  : t.pr?.readyToMerge || (t.triage.effort === "quick" && !t.started)
+                    ? theme.colors.statusSuccess
+                    : undefined,
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
               gap: 8,
@@ -186,6 +214,14 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             ) : null}
             {t.triage.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{t.triage.error}</Text> : null}
             {t.started ? <Text style={muted}>Jira: {t.started.jira} · started {timeAgo(t.started.at)}</Text> : null}
+            {t.pr ? (
+              <Text style={body}>
+                PR #{t.pr.number}: {t.pr.label}
+                {t.pr.state === "OPEN" && !t.pr.isDraft && t.pr.reviewDecision === "APPROVED" && !t.pr.readyToMerge ? " (approved)" : ""}
+              </Text>
+            ) : t.started ? (
+              <Text style={muted}>No PR yet (looks for branch {t.key}).</Text>
+            ) : null}
 
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {t.started && navigation ? (
@@ -205,6 +241,9 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
                     onPress={() => setSelected((s) => (isSelected ? s.filter((k) => k !== t.key) : [...s, t.key]))}
                   />
                 </>
+              ) : null}
+              {t.pr ? (
+                <Button theme={theme} primary={t.pr.readyToMerge} label={`PR #${t.pr.number}`} onPress={() => void openExternalUrl(t.pr!.url)} />
               ) : null}
               <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {!t.started && t.triage.state !== "running" && t.triage.state !== "pending" ? (
