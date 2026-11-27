@@ -177,8 +177,30 @@ export interface DraftComment {
   body: string;
 }
 
+/** The viewer's own PENDING review on a PR (GitHub allows at most one), or null. */
+async function viewerPendingReview(repo: string, number: number): Promise<{ id: string; databaseId: number; body: string } | null> {
+  const [owner, name] = repo.split("/");
+  const out = await run("gh", [
+    "api", "graphql",
+    "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${number}`,
+    "-f", "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviews(states:PENDING,first:5){nodes{id databaseId body viewerDidAuthor}}}}}",
+  ]);
+  const nodes = (JSON.parse(out).data?.repository?.pullRequest?.reviews?.nodes ?? []) as Array<{ id: string; databaseId: number; body: string; viewerDidAuthor: boolean }>;
+  return nodes.find((n) => n.viewerDidAuthor) ?? null;
+}
+
+async function graphql(query: string, variables: Record<string, unknown>): Promise<unknown> {
+  const out = await runWithStdin("gh", ["api", "graphql", "--input", "-"], JSON.stringify({ query, variables }));
+  const parsed = JSON.parse(out) as { errors?: Array<{ message: string }>; data?: unknown };
+  if (parsed.errors?.length) throw new Error(parsed.errors.map((e) => e.message).join("; "));
+  return parsed.data;
+}
+
 /**
- * Creates a PENDING review: visible only to the viewer until they submit it on GitHub.
+ * Drafts review comments as a PENDING review: visible only to the viewer until they submit it.
+ * If the viewer already has a pending review on the PR, the comments are added to it (GitHub allows
+ * one per person), keeping anything the viewer wrote; its summary is replaced only when it is still
+ * exactly the text this plugin wrote last time (`previousSummary`).
  * Comments on lines outside the diff go into the review body instead.
  */
 export async function createPendingReview(input: {
@@ -188,7 +210,10 @@ export async function createPendingReview(input: {
   summary: string;
   comments: DraftComment[];
   diff: string;
-}): Promise<{ url: string; inline: number; inBody: number }> {
+  previousSummary?: string;
+  /** Replace the existing pending review's summary even if it differs from previousSummary. */
+  replaceBody?: boolean;
+}): Promise<{ url: string; inline: number; inBody: number; reused: boolean; body: string }> {
   const lines = commentableLines(input.diff);
   const inline = input.comments.filter((c) => lines.get(c.path)?.has(c.line));
   const extra = input.comments.filter((c) => !lines.get(c.path)?.has(c.line));
@@ -196,6 +221,33 @@ export async function createPendingReview(input: {
     input.summary.trim(),
     ...(extra.length ? ["", ...extra.map((c) => `- \`${c.path}:${c.line}\`: ${c.body}`)] : []),
   ].join("\n");
+
+  const existing = await viewerPendingReview(input.repo, input.number);
+  if (existing) {
+    for (const c of inline) {
+      await graphql(
+        "mutation($review:ID!,$path:String!,$line:Int!,$body:String!){addPullRequestReviewThread(input:{pullRequestReviewId:$review,path:$path,line:$line,side:RIGHT,body:$body}){thread{id}}}",
+        { review: existing.id, path: c.path, line: c.line, body: c.body },
+      );
+    }
+    const keepUserBody =
+      !input.replaceBody && existing.body.trim() !== "" && existing.body.trim() !== (input.previousSummary ?? "").trim();
+    const newBody = keepUserBody ? (extra.length ? `${existing.body}\n\n${body}` : existing.body) : body;
+    if (newBody !== existing.body) {
+      await graphql("mutation($review:ID!,$body:String!){updatePullRequestReview(input:{pullRequestReviewId:$review,body:$body}){pullRequestReview{id}}}", {
+        review: existing.id,
+        body: newBody,
+      });
+    }
+    return {
+      url: `https://github.com/${input.repo}/pull/${input.number}#pullrequestreview-${existing.databaseId}`,
+      inline: inline.length,
+      inBody: extra.length,
+      reused: true,
+      body: newBody,
+    };
+  }
+
   const payload = JSON.stringify({
     commit_id: input.headSha,
     body,
@@ -207,6 +259,8 @@ export async function createPendingReview(input: {
     url: created.html_url ?? `https://github.com/${input.repo}/pull/${input.number}/files`,
     inline: inline.length,
     inBody: extra.length,
+    reused: false,
+    body,
   };
 }
 

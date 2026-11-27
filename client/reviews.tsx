@@ -345,11 +345,16 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               ) : null}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (
-                item.draft?.state === "drafted" && item.draft.url ? (
-                  <Button theme={theme} label="Open draft" onPress={() => void openExternalUrl(item.draft!.url!)} />
-                ) : (
-                  <Button theme={theme} label="Draft on GitHub" onPress={() => void draft(item)} />
-                )
+                <>
+                  {item.draft?.state === "drafted" && item.draft.url ? (
+                    <Button theme={theme} label="Open draft" onPress={() => void openExternalUrl(item.draft!.url!)} />
+                  ) : null}
+                  <Button
+                    theme={theme}
+                    label={item.draft?.state === "drafted" ? "Redraft on GitHub" : "Draft on GitHub"}
+                    onPress={() => void draft(item)}
+                  />
+                </>
               ) : null}
               <Button
                 theme={theme}
