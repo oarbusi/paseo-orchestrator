@@ -173,3 +173,127 @@ export const nonEpicHideRpc = defineRpc({
   input: z.object({ keys: z.array(z.string()), hidden: z.boolean() }),
   output: z.object({ ok: z.boolean() }),
 });
+
+// ---------- on-call ----------
+
+const oncallJob = z
+  .object({
+    id: z.string(),
+    state: z.enum(["running", "done", "failed"]),
+    agentId: z.string().nullable(),
+    startedAt: z.string(),
+    text: z.string().nullable(),
+    error: z.string().nullable(),
+    triage: z
+      .object({
+        summary: z.string(),
+        waitingOn: z.enum(["team", "reporter", "unclear"]),
+        confidence: z.enum(["low", "medium", "high"]),
+        product: z.string(),
+        requiredInfo: z.array(z.object({ item: z.string(), status: z.enum(["provided", "partial", "missing"]) })),
+        analysis: z.string(),
+        reply: z.object({ destination: z.enum(["jira", "github"]), target: z.string(), body: z.string() }).nullable(),
+        nextActions: z.array(z.string()),
+        fixable: z.boolean(),
+        repo: z.string().nullable(),
+      })
+      .nullable(),
+    posted: z.object({ url: z.string(), at: z.string() }).nullable(),
+    fix: z.object({ agentId: z.string(), branch: z.string(), at: z.string() }).nullable(),
+    merged: z.object({ at: z.string(), message: z.string() }).nullable(),
+  })
+  .nullable();
+export type OncallJobView = z.infer<typeof oncallJob>;
+
+export const oncallViewRpc = defineRpc({
+  name: "orchestrator.oncall.view",
+  input: z.object({}),
+  output: z.object({
+    status: z.enum(["on-call", "covering", "week-off-hours", "off"]),
+    hours: z.string(),
+    thisWeek: z.boolean(),
+    week: z.string(),
+    covers: z.array(z.object({ from: z.string(), until: z.string() })),
+    helpLastPoll: z.string().nullable(),
+    helpError: z.string().nullable(),
+    dashboard: z.object({ fetchedAt: z.string(), updated: z.string().nullable(), sha: z.string().nullable(), error: z.string().optional() }).nullable(),
+    startHere: z.string().nullable(),
+    help: z.array(
+      z.object({
+        key: z.string(),
+        url: z.string(),
+        summary: z.string(),
+        status: z.string(),
+        priority: z.string(),
+        type: z.string(),
+        assignee: z.string().nullable(),
+        reporter: z.string().nullable(),
+        updated: z.string(),
+        picked: z.boolean(),
+        active: z.boolean(),
+        job: oncallJob,
+      }),
+    ),
+    issues: z.array(
+      z.object({
+        url: z.string(),
+        label: z.string(),
+        tickets: z.array(z.object({ key: z.string(), url: z.string() })),
+        status: z.string(),
+        description: z.string(),
+        job: oncallJob,
+      }),
+    ),
+    botPrs: z.array(
+      z.object({
+        url: z.string(),
+        label: z.string(),
+        title: z.string(),
+        opened: z.string(),
+        ci: z.string(),
+        size: z.string(),
+        bucket: z.string(),
+        notes: z.string(),
+        safe: z.boolean(),
+        job: oncallJob,
+      }),
+    ),
+    security: z.array(
+      z.object({
+        key: z.string(),
+        repo: z.string(),
+        scope: z.string(),
+        scopeUrl: z.string().nullable(),
+        severity: z.string(),
+        rule: z.string(),
+        ruleUrl: z.string().nullable(),
+        description: z.string(),
+        firstOpened: z.string(),
+        job: oncallJob,
+      }),
+    ),
+    tests: z.array(z.object({ date: z.string(), runUrl: z.string(), run: z.string(), status: z.string(), summary: z.string(), job: oncallJob })),
+    humanPrsSummary: z.string().nullable(),
+    duties: z.array(z.object({ index: z.string(), text: z.string(), done: z.boolean() })),
+    weekly: oncallJob,
+  }),
+});
+
+const okMessage = z.object({ ok: z.boolean(), message: z.string(), agentId: z.string().optional() });
+export const oncallSyncRpc = defineRpc({ name: "orchestrator.oncall.sync", input: z.object({}), output: okMessage });
+export const oncallWeekRpc = defineRpc({ name: "orchestrator.oncall.week", input: z.object({ on: z.boolean() }), output: okMessage });
+export const oncallCoverRpc = defineRpc({ name: "orchestrator.oncall.cover", input: z.object({ day: z.string().optional() }), output: okMessage });
+export const oncallUncoverRpc = defineRpc({ name: "orchestrator.oncall.uncover", input: z.object({ from: z.string() }), output: okMessage });
+export const oncallPickRpc = defineRpc({ name: "orchestrator.oncall.pick", input: z.object({ key: z.string() }), output: okMessage });
+export const oncallUnpickRpc = defineRpc({ name: "orchestrator.oncall.unpick", input: z.object({ key: z.string() }), output: okMessage });
+export const oncallRunJobRpc = defineRpc({
+  name: "orchestrator.oncall.run-job",
+  input: z.object({ kind: z.enum(["help-triage", "issue-triage", "botpr-analysis", "test-investigation", "security-analysis"]), target: z.string() }),
+  output: okMessage,
+});
+export const oncallPostReplyRpc = defineRpc({ name: "orchestrator.oncall.post-reply", input: z.object({ jobId: z.string(), body: z.string() }), output: okMessage });
+export const oncallStartFixRpc = defineRpc({ name: "orchestrator.oncall.start-fix", input: z.object({ jobId: z.string() }), output: okMessage });
+export const oncallMergeRpc = defineRpc({ name: "orchestrator.oncall.merge", input: z.object({ url: z.string() }), output: okMessage });
+export const oncallMergeAllRpc = defineRpc({ name: "orchestrator.oncall.merge-all", input: z.object({}), output: okMessage });
+export const oncallDutyRpc = defineRpc({ name: "orchestrator.oncall.duty", input: z.object({ index: z.string(), done: z.boolean() }), output: okMessage });
+export const oncallWeeklyRpc = defineRpc({ name: "orchestrator.oncall.weekly", input: z.object({}), output: okMessage });

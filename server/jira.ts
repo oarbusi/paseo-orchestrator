@@ -34,6 +34,9 @@ async function jira<T>(path: string, init: { method?: string; body?: unknown; qu
 
 export interface JiraTicket {
   key: string;
+  assignee: string | null;
+  assigneeName: string | null;
+  reporter: string | null;
   url: string;
   summary: string;
   description: string;
@@ -52,6 +55,8 @@ interface RawIssue {
     summary: string;
     description: string | null;
     issuetype?: { name: string };
+    assignee?: { name: string; displayName: string } | null;
+    reporter?: { displayName: string } | null;
     priority?: { name: string };
     status?: { name: string };
     components?: Array<{ name: string }>;
@@ -61,12 +66,15 @@ interface RawIssue {
   };
 }
 
-const FIELDS = "summary,description,issuetype,priority,status,components,labels,updated,comment";
+const FIELDS = "summary,description,issuetype,priority,status,components,labels,updated,comment,assignee,reporter";
 
 function toTicket(issue: RawIssue): JiraTicket {
   const f = issue.fields;
   return {
     key: issue.key,
+    assignee: f.assignee?.displayName ?? null,
+    assigneeName: f.assignee?.name ?? null,
+    reporter: f.reporter?.displayName ?? null,
     url: new URL(`/browse/${issue.key}`, JIRA_BASE).toString(),
     summary: f.summary,
     description: f.description ?? "",
@@ -85,7 +93,7 @@ function toTicket(issue: RawIssue): JiraTicket {
 }
 
 /** Status ids of a board column, by column name. */
-async function columnStatusIds(boardId: number, column: string): Promise<string[]> {
+export async function columnStatusIds(boardId: number, column: string): Promise<string[]> {
   const config = await jira<{ columnConfig: { columns: Array<{ name: string; statuses: Array<{ id: string }> }> } }>(
     `/rest/agile/1.0/board/${boardId}/configuration`,
   );
@@ -95,7 +103,7 @@ async function columnStatusIds(boardId: number, column: string): Promise<string[
 }
 
 /** JQL of a board quick filter (the agile API has no endpoint for this on Data Center). */
-async function quickFilterJql(boardId: number, quickFilterId: number): Promise<string> {
+export async function quickFilterJql(boardId: number, quickFilterId: number): Promise<string> {
   const model = await jira<{ quickFilterConfig: { quickFilters: Array<{ id: number; query: string }> } }>(
     "/rest/greenhopper/1.0/rapidviewconfig/editmodel.json",
     { query: { rapidViewId: String(boardId) } },
@@ -152,4 +160,27 @@ export async function transitionTo(key: string, status: string): Promise<boolean
   if (!match) return false;
   await jira(`/rest/api/2/issue/${encodeURIComponent(key)}/transitions`, { method: "POST", body: { transition: { id: match.id } } });
   return true;
+}
+
+/** Board issues for a JQL fragment (scoped by the board's own filter), in board rank order. */
+export async function boardTickets(boardId: number, jql: string, limit: number): Promise<{ tickets: JiraTicket[]; total: number }> {
+  const page = await jira<{ total: number; issues: RawIssue[] }>(`/rest/agile/1.0/board/${boardId}/issue`, {
+    query: { jql, maxResults: String(limit), fields: FIELDS },
+  });
+  return { tickets: page.issues.map(toTicket), total: page.total };
+}
+
+export async function addComment(key: string, body: string): Promise<string> {
+  const created = await jira<{ id: string }>(`/rest/api/2/issue/${encodeURIComponent(key)}/comment`, { method: "POST", body: { body } });
+  return new URL(`/browse/${key}?focusedCommentId=${created.id}`, JIRA_BASE).toString();
+}
+
+export async function addLabel(key: string, label: string): Promise<void> {
+  await jira(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: "PUT", body: { update: { labels: [{ add: label }] } } });
+}
+
+/** GitHub issue/PR URLs linked from the ticket (remote links), for triage context. */
+export async function remoteLinks(key: string): Promise<string[]> {
+  const links = await jira<Array<{ object?: { url?: string } }>>(`/rest/api/2/issue/${encodeURIComponent(key)}/remotelink`).catch(() => []);
+  return links.map((l) => l.object?.url ?? "").filter((u) => /github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+/.test(u));
 }

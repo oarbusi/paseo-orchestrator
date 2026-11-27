@@ -1,0 +1,609 @@
+import type { PaseoApi } from "@getpaseo/client";
+import {
+  FALLBACK_REVIEW_CWD,
+  IMPLEMENTER_PROFILE,
+  META,
+  ONCALL,
+  RESEARCHER_PROFILE,
+  worktreesAllowed,
+} from "../config";
+import { run, tryRun } from "../exec";
+import { prStatus, runWithStdin } from "../github";
+import {
+  addComment,
+  addLabel,
+  boardTickets,
+  columnStatusIds,
+  getTicket,
+  quickFilterJql,
+  remoteLinks,
+  type JiraTicket,
+} from "../jira";
+import { ticketWorktree } from "../nonepic";
+import { notify } from "../notify";
+import { agentConfigFromProfile, findProfile } from "../profiles";
+import { addRepoToPaseo } from "../projects";
+import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallTriage } from "../state";
+import { fetchDashboard, teamFile, type Dashboard, type DashboardSection } from "./dashboard";
+import {
+  botPrPrompt,
+  helpTriagePrompt,
+  issueTriagePrompt,
+  securityPrompt,
+  testInvestigationPrompt,
+  weeklySummaryPrompt,
+} from "./prompts";
+import { endOfWorkday, isActive, mondayOf, oncallStatus, startOfWorkday } from "./schedule";
+
+// ---------- activity ----------
+
+async function logActivity(text: string): Promise<void> {
+  await updateState((s) => {
+    s.oncall.activity = [...s.oncall.activity, { at: new Date().toISOString(), text }].slice(-300);
+  });
+}
+
+// ---------- jobs ----------
+
+async function launchJob(
+  paseo: PaseoApi,
+  job: { id: string; kind: OncallJobKind; target: string; title: string; prompt: string; basedOn?: string },
+): Promise<void> {
+  const profile = await findProfile(paseo, RESEARCHER_PROFILE);
+  if (!profile) throw new Error(`No agent profile named "${RESEARCHER_PROFILE}".`);
+  const agent = await paseo.agents.create({
+    config: agentConfigFromProfile(profile),
+    title: job.title.slice(0, 60),
+    prompt: job.prompt,
+    cwd: FALLBACK_REVIEW_CWD,
+    labels: { role: "oncall" },
+    metadata: { [META]: { role: "oncall-job", job: job.id } },
+    background: true,
+  });
+  await updateState((s) => {
+    const previous = s.oncall.jobs[job.id];
+    s.oncall.jobs[job.id] = {
+      id: job.id,
+      kind: job.kind,
+      target: job.target,
+      title: job.title,
+      state: "running",
+      agentId: agent.id,
+      basedOn: job.basedOn,
+      startedAt: new Date().toISOString(),
+      // Keep what the user already did with the previous version.
+      posted: previous?.posted,
+      fix: previous?.fix,
+      merged: previous?.merged,
+    };
+  });
+}
+
+function parseTriage(text: string): OncallTriage {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```(?![\s\S]*```)/.exec(text)?.[1] ?? text;
+  const start = fenced.indexOf("{");
+  const end = fenced.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error("Triage agent did not return JSON.");
+  const raw = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const reply = raw.reply as Record<string, unknown> | null | undefined;
+  return {
+    summary: str(raw.summary),
+    waitingOn: ["team", "reporter"].includes(raw.waitingOn as string) ? (raw.waitingOn as "team" | "reporter") : "unclear",
+    confidence: ["low", "medium", "high"].includes(raw.confidence as string) ? (raw.confidence as OncallTriage["confidence"]) : "low",
+    product: str(raw.product) || "Other",
+    requiredInfo: Array.isArray(raw.requiredInfo)
+      ? raw.requiredInfo
+          .filter((r): r is { item: string; status: string } => !!r && typeof r.item === "string")
+          .map((r) => ({ item: r.item, status: (["provided", "partial", "missing"].includes(r.status) ? r.status : "missing") as "provided" | "partial" | "missing" }))
+      : [],
+    analysis: str(raw.analysis),
+    reply:
+      reply && typeof reply.body === "string" && reply.body.trim()
+        ? { destination: reply.destination === "github" ? "github" : "jira", target: str(reply.target), body: reply.body }
+        : null,
+    nextActions: list(raw.nextActions),
+    fixable: raw.fixable === true,
+    repo: typeof raw.repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(raw.repo) ? raw.repo : null,
+  };
+}
+
+/** Turn hook: an on-call job agent finished. */
+export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string, text: string | null, ok: boolean): Promise<void> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  if (!job || job.agentId !== agentId) return;
+  const patch: Partial<OncallJob> = { state: "done", text: text ?? "", error: undefined };
+  if (!ok || !text) Object.assign(patch, { state: "failed", error: "The agent did not finish." });
+  else if (job.kind === "help-triage" || job.kind === "issue-triage") {
+    try {
+      patch.triage = parseTriage(text);
+    } catch (error) {
+      Object.assign(patch, { state: "failed", error: (error as Error).message });
+    }
+  }
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) Object.assign(j, patch);
+  });
+  await paseo.agents.ref(agentId).archive().catch(() => undefined);
+
+  if (patch.state === "done" && job.kind === "help-triage") {
+    // Team convention: triaged tickets get the triage label. Re-read `updated` afterwards so our own
+    // write does not trigger a re-triage.
+    await addLabel(job.target, ONCALL.triageLabel).catch((e) => console.error(`[oncall] label ${job.target}:`, e));
+    const fresh = await getTicket(job.target).catch(() => null);
+    if (fresh) {
+      await updateState((s) => {
+        const j = s.oncall.jobs[jobId];
+        if (j) j.basedOn = fresh.updated;
+        const item = s.oncall.help.items[job.target];
+        if (item) item.updated = fresh.updated;
+      });
+    }
+    await notify("HELP ticket triaged", `${job.target}: ${patch.triage?.summary ?? "ready"}`.slice(0, 180), `oncall:${jobId}:${job.basedOn}`);
+  }
+}
+
+// ---------- HELP queue ----------
+
+async function triageTicket(paseo: PaseoApi, ticket: JiraTicket): Promise<void> {
+  const [links, policy] = await Promise.all([remoteLinks(ticket.key), teamFile(ONCALL.triagePolicyPath)]);
+  await launchJob(paseo, {
+    id: `help:${ticket.key}`,
+    kind: "help-triage",
+    target: ticket.key,
+    title: `Triage ${ticket.key}`,
+    prompt: helpTriagePrompt(ticket, links, policy),
+    basedOn: ticket.updated,
+  });
+}
+
+async function pollHelp(paseo: PaseoApi, autoJobs: boolean): Promise<void> {
+  const [filter, ...columns] = await Promise.all([
+    quickFilterJql(ONCALL.boardId, ONCALL.helpQuickFilterId),
+    ...ONCALL.columns.map((c) => columnStatusIds(ONCALL.boardId, c)),
+  ]);
+  const statuses = columns.flat();
+  const jql = `(${filter}) AND status in (${statuses.join(",")}) AND (assignee is EMPTY OR assignee = currentUser() OR assignee = "${ONCALL.teamAssignee}")`;
+  const { tickets } = await boardTickets(ONCALL.boardId, jql, 50);
+  const state = await loadState();
+  const picked = await Promise.all(state.oncall.picked.map((k) => getTicket(k).catch(() => null)));
+  const all = new Map<string, { ticket: JiraTicket; picked: boolean }>();
+  for (const t of tickets) all.set(t.key, { ticket: t, picked: false });
+  for (const t of picked) if (t) all.set(t.key, { ticket: t, picked: true });
+
+  await updateState((s) => {
+    for (const item of Object.values(s.oncall.help.items)) item.active = false;
+    for (const { ticket: t, picked: p } of all.values()) {
+      s.oncall.help.items[t.key] = {
+        key: t.key,
+        url: t.url,
+        summary: t.summary,
+        status: t.status,
+        priority: t.priority,
+        type: t.type,
+        assignee: t.assignee,
+        reporter: t.reporter,
+        updated: t.updated,
+        picked: p,
+        active: true,
+      };
+    }
+    s.oncall.help.lastPoll = new Date().toISOString();
+    s.oncall.help.error = undefined;
+  });
+
+  if (!autoJobs) return;
+  const jobs = (await loadState()).oncall.jobs;
+  for (const { ticket } of all.values()) {
+    const job = jobs[`help:${ticket.key}`];
+    if (job?.state === "running") continue;
+    if (job && job.basedOn === ticket.updated) continue;
+    await triageTicket(paseo, ticket).catch((e) => console.error(`[oncall] triage ${ticket.key}:`, e));
+  }
+}
+
+// ---------- dashboard ----------
+
+let dashboardCache: Dashboard | null = null;
+
+export function cachedDashboard(): Dashboard | null {
+  return dashboardCache;
+}
+
+export function section(title: string): DashboardSection | undefined {
+  return dashboardCache?.sections[title];
+}
+
+export function botPrRows() {
+  const bot = section("Open PRs")?.subsections.find((s) => s.title === "Bot PRs");
+  return (bot?.tables[0]?.rows ?? []).map((r) => ({
+    url: r.PR?.url ?? "",
+    label: r.PR?.text ?? "",
+    title: r.Title?.text ?? "",
+    opened: r.Opened?.text ?? "",
+    ci: r.CI?.text ?? "",
+    size: r.Size?.text ?? "",
+    bucket: r.Bucket?.text ?? "",
+    notes: r.Notes?.text ?? "",
+  })).filter((r) => r.url);
+}
+
+export function isSafeBotPr(row: { bucket: string; ci: string }): boolean {
+  return ONCALL.safeBuckets.includes(row.bucket.toLowerCase()) && row.ci.toLowerCase() === "passing";
+}
+
+async function syncDashboard(paseo: PaseoApi, autoJobs: boolean): Promise<void> {
+  dashboardCache = await fetchDashboard();
+  await updateState((s) => {
+    s.oncall.dashboard = { fetchedAt: dashboardCache!.fetchedAt, updated: dashboardCache!.updated, sha: dashboardCache!.sha };
+  });
+  if (!autoJobs) return;
+  const state = await loadState();
+  const jobs = state.oncall.jobs;
+  const policy = await teamFile(ONCALL.triagePolicyPath);
+
+  // Linked GitHub issues: triage once per issue (Re-triage re-runs it).
+  for (const r of section("Triage queue")?.tables[0]?.rows ?? []) {
+    const url = r["GitHub issue"]?.url;
+    if (!url || jobs[`issue:${url}`]) continue;
+    const tickets = (r.Tickets?.links ?? []).map((l) => l.text);
+    await launchJob(paseo, {
+      id: `issue:${url}`,
+      kind: "issue-triage",
+      target: url,
+      title: `Triage ${r["GitHub issue"].text}`,
+      prompt: issueTriagePrompt({ url, tickets, status: r["Ticket status"]?.text ?? "", description: r.Description?.text ?? "" }, policy),
+      basedOn: r["Ticket status"]?.text,
+    }).catch((e) => console.error(`[oncall] issue ${url}:`, e));
+  }
+
+  // Failing bot PRs (except cluster-first, which just waits): diagnose once per CI state.
+  const skill = await teamFile(ONCALL.dependencySkillPath).catch(() => "");
+  for (const row of botPrRows()) {
+    if (row.ci.toLowerCase() !== "failing" || row.bucket === "cluster-first") continue;
+    const job = jobs[`pr:${row.url}`];
+    if (job && job.basedOn === row.ci) continue;
+    await launchJob(paseo, {
+      id: `pr:${row.url}`,
+      kind: "botpr-analysis",
+      target: row.url,
+      title: `Analyze ${row.label}`,
+      prompt: botPrPrompt(row, skill),
+      basedOn: row.ci,
+    }).catch((e) => console.error(`[oncall] bot PR ${row.url}:`, e));
+  }
+
+  // Real nightly failures (not infrastructure noise): investigate once per run.
+  for (const r of section("Test Suite")?.tables[0]?.rows ?? []) {
+    const runUrl = r.Run?.url;
+    const status = r.Status?.text ?? "";
+    if (!runUrl || status.includes("🟡") || status.includes("🟢") || /noise/i.test(r.Summary?.text ?? "")) continue;
+    if (jobs[`test:${runUrl}`]) continue;
+    await launchJob(paseo, {
+      id: `test:${runUrl}`,
+      kind: "test-investigation",
+      target: runUrl,
+      title: `Investigate ${r.Run?.text ?? "test run"}`,
+      prompt: testInvestigationPrompt({ runUrl, date: r.Date?.text ?? "", summary: r.Summary?.text ?? "" }),
+    }).catch((e) => console.error(`[oncall] test ${runUrl}:`, e));
+  }
+}
+
+// ---------- sync loop ----------
+
+let syncing = false;
+
+/** Refreshes the HELP queue and the dashboard; launches automatic jobs only while on call. */
+export async function syncOncall(paseo: PaseoApi, options: { force?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
+  if (syncing) return { ok: false, message: "A refresh is already running." };
+  const state = await loadState();
+  const active = isActive(oncallStatus(state.oncall));
+  if (!options.force && !active) return { ok: false, message: "Not on call right now." };
+  syncing = true;
+  const errors: string[] = [];
+  try {
+    await pollHelp(paseo, active).catch(async (e) => {
+      errors.push(`HELP queue: ${(e as Error).message}`);
+      await updateState((s) => {
+        s.oncall.help.error = (e as Error).message;
+      });
+    });
+    await syncDashboard(paseo, active).catch(async (e) => {
+      errors.push(`Dashboard: ${(e as Error).message}`);
+      await updateState((s) => {
+        s.oncall.dashboard = { ...(s.oncall.dashboard ?? { fetchedAt: "", updated: null, sha: null }), error: (e as Error).message };
+      });
+    });
+  } finally {
+    syncing = false;
+  }
+  return errors.length ? { ok: false, message: errors.join(" · ") } : { ok: true, message: active ? "Refreshed; automatic triage is running for new items." : "Refreshed (not on call, so nothing was triaged automatically)." };
+}
+
+/** Called every few minutes: syncs when on call and the last poll is older than the interval. */
+export async function oncallTick(paseo: PaseoApi): Promise<void> {
+  const state = await loadState();
+  if (!isActive(oncallStatus(state.oncall))) return;
+  const last = state.oncall.help.lastPoll ? new Date(state.oncall.help.lastPoll).getTime() : 0;
+  if (Date.now() - last < ONCALL.pollIntervalMs && dashboardCache) return;
+  await syncOncall(paseo);
+}
+
+// ---------- schedule ----------
+
+export async function setWeek(on: boolean, monday?: string): Promise<{ ok: boolean; message: string }> {
+  const week = monday ?? mondayOf(new Date());
+  await updateState((s) => {
+    s.oncall.weeks = on ? [...new Set([...s.oncall.weeks, week])] : s.oncall.weeks.filter((w) => w !== week);
+  });
+  if (on) await logActivity(`On call for the week of ${week}`);
+  return { ok: true, message: on ? `On call for the week of ${week} (Mon–Fri, ${ONCALL.startHour}:00–${ONCALL.endHour}:00).` : `Off call for the week of ${week}.` };
+}
+
+/** Cover the rest of today, or a whole working day (YYYY-MM-DD). */
+export async function addCover(day?: string): Promise<{ ok: boolean; message: string }> {
+  const now = new Date();
+  let from: Date;
+  let until: Date;
+  if (day) {
+    const [y, m, d] = day.split("-").map(Number);
+    if (!y || !m || !d) return { ok: false, message: "Use a date like 2026-12-03." };
+    const date = new Date(y, m - 1, d);
+    from = startOfWorkday(date);
+    until = endOfWorkday(date);
+  } else {
+    from = now;
+    until = endOfWorkday(now);
+    if (until <= now) return { ok: false, message: "Working hours are over for today." };
+  }
+  await updateState((s) => {
+    s.oncall.covers = [...s.oncall.covers.filter((c) => new Date(c.until) > now), { from: from.toISOString(), until: until.toISOString() }];
+  });
+  await logActivity(`Covering on-call from ${from.toLocaleString()} until ${until.toLocaleString()}`);
+  return { ok: true, message: `Covering until ${until.toLocaleString()}.` };
+}
+
+export async function removeCover(from: string): Promise<{ ok: boolean; message: string }> {
+  await updateState((s) => {
+    s.oncall.covers = s.oncall.covers.filter((c) => c.from !== from);
+  });
+  return { ok: true, message: "Cover removed." };
+}
+
+// ---------- user actions ----------
+
+export async function pickTicket(paseo: PaseoApi, rawKey: string): Promise<{ ok: boolean; message: string }> {
+  const key = rawKey.trim().toUpperCase().replace(/^.*\/browse\//, "");
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: "Enter a ticket key like HELP-123456." };
+  const ticket = await getTicket(key);
+  await updateState((s) => {
+    s.oncall.picked = [...new Set([...s.oncall.picked, key])];
+    s.oncall.help.items[key] = {
+      key,
+      url: ticket.url,
+      summary: ticket.summary,
+      status: ticket.status,
+      priority: ticket.priority,
+      type: ticket.type,
+      assignee: ticket.assignee,
+      reporter: ticket.reporter,
+      updated: ticket.updated,
+      picked: true,
+      active: true,
+    };
+  });
+  await triageTicket(paseo, ticket);
+  await logActivity(`Picked up ${key}: ${ticket.summary}`);
+  return { ok: true, message: `Picked up ${key}; triage started.` };
+}
+
+export async function unpickTicket(key: string): Promise<{ ok: boolean; message: string }> {
+  await updateState((s) => {
+    s.oncall.picked = s.oncall.picked.filter((k) => k !== key);
+    const item = s.oncall.help.items[key];
+    if (item) item.picked = false;
+  });
+  return { ok: true, message: `Stopped tracking ${key} manually.` };
+}
+
+/** Manually (re)run a job: re-triage, analyze a bot PR, investigate a run, analyze an alert. */
+export async function runJob(paseo: PaseoApi, input: { kind: OncallJobKind; target: string }): Promise<{ ok: boolean; message: string }> {
+  const { kind, target } = input;
+  if (kind === "help-triage") {
+    await triageTicket(paseo, await getTicket(target));
+  } else if (kind === "issue-triage") {
+    const row = (section("Triage queue")?.tables[0]?.rows ?? []).find((r) => r["GitHub issue"]?.url === target);
+    await launchJob(paseo, {
+      id: `issue:${target}`,
+      kind,
+      target,
+      title: `Triage ${row?.["GitHub issue"]?.text ?? target}`,
+      prompt: issueTriagePrompt(
+        { url: target, tickets: (row?.Tickets?.links ?? []).map((l) => l.text), status: row?.["Ticket status"]?.text ?? "", description: row?.Description?.text ?? "" },
+        await teamFile(ONCALL.triagePolicyPath),
+      ),
+      basedOn: row?.["Ticket status"]?.text,
+    });
+  } else if (kind === "botpr-analysis") {
+    const row = botPrRows().find((r) => r.url === target);
+    if (!row) return { ok: false, message: "That PR is not in the current dashboard." };
+    await launchJob(paseo, { id: `pr:${target}`, kind, target, title: `Analyze ${row.label}`, prompt: botPrPrompt(row, await teamFile(ONCALL.dependencySkillPath).catch(() => "")), basedOn: row.ci });
+  } else if (kind === "test-investigation") {
+    const r = (section("Test Suite")?.tables[0]?.rows ?? []).find((x) => x.Run?.url === target);
+    await launchJob(paseo, { id: `test:${target}`, kind, target, title: `Investigate ${r?.Run?.text ?? "test run"}`, prompt: testInvestigationPrompt({ runUrl: target, date: r?.Date?.text ?? "", summary: r?.Summary?.text ?? "" }) });
+  } else if (kind === "security-analysis") {
+    const r = (section("Security alerts")?.tables[0]?.rows ?? []).find((x) => `${x.Repo?.text}:${x.Rule?.text}` === target);
+    if (!r) return { ok: false, message: "That alert is not in the current dashboard." };
+    await launchJob(paseo, {
+      id: `sec:${target}`,
+      kind,
+      target,
+      title: `Analyze ${r.Rule?.text ?? "alert"}`,
+      prompt: securityPrompt({ repo: r.Repo?.text ?? "", scope: r.Scope?.text ?? "", severity: r.Severity?.text ?? "", rule: r.Rule?.text ?? "", ruleUrl: r.Rule?.url ?? null, description: r.Description?.text ?? "" }),
+    });
+  } else {
+    return { ok: false, message: "Unsupported job." };
+  }
+  return { ok: true, message: "Started." };
+}
+
+/** Posts the (possibly edited) draft reply to Jira or GitHub. */
+export async function postReply(jobId: string, body: string): Promise<{ ok: boolean; message: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  const reply = job?.triage?.reply;
+  if (!job || !reply) return { ok: false, message: "No draft reply for this item." };
+  if (!body.trim()) return { ok: false, message: "The reply is empty." };
+  let url: string;
+  if (reply.destination === "jira") {
+    const key = job.kind === "help-triage" ? job.target : reply.target;
+    url = await addComment(key, body);
+    const fresh = await getTicket(key).catch(() => null);
+    await updateState((s) => {
+      const j = s.oncall.jobs[jobId];
+      if (j && fresh) j.basedOn = fresh.updated; // our own comment is not a reason to re-triage
+    });
+  } else {
+    const target = job.kind === "issue-triage" ? job.target : reply.target;
+    if (!/github\.com\/[^/]+\/[^/]+\/(issues|pull)\/\d+/.test(target)) return { ok: false, message: "The draft has no valid GitHub target." };
+    url = (await runWithStdin("gh", ["issue", "comment", target, "--body-file", "-"], body)).trim() || target;
+  }
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.posted = { url, at: new Date().toISOString() };
+  });
+  await logActivity(`Replied on ${job.target}`);
+  return { ok: true, message: "Reply posted." };
+}
+
+/** Implementer in a worktree on the ticket's branch (Jira key), from the triage. */
+export async function startFix(paseo: PaseoApi, jobId: string): Promise<{ ok: boolean; message: string; agentId?: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  const triage = job?.triage;
+  if (!job || !triage) return { ok: false, message: "Triage this item first." };
+  if (job.fix) return { ok: false, message: "A fix is already in progress.", agentId: job.fix.agentId };
+  if (!triage.repo) return { ok: false, message: "Triage could not tell which repo the fix belongs in." };
+  if (!worktreesAllowed(triage.repo)) return { ok: false, message: `${triage.repo} is excluded from worktrees.` };
+  // Branch is always a Jira key: the HELP key, or for a GitHub issue its linked CLOUDP (else HELP) key.
+  let branch: string | null = job.kind === "help-triage" ? job.target : null;
+  if (job.kind === "issue-triage") {
+    const row = (section("Triage queue")?.tables[0]?.rows ?? []).find((r) => r["GitHub issue"]?.url === job.target);
+    const keys = (row?.Tickets?.links ?? []).map((l) => l.text);
+    branch = keys.find((k) => k.startsWith("CLOUDP-")) ?? keys[0] ?? null;
+  }
+  if (!branch) return { ok: false, message: "No Jira key is linked to this issue; create or link a ticket first." };
+  const implementer = await findProfile(paseo, IMPLEMENTER_PROFILE);
+  if (!implementer) return { ok: false, message: `No agent profile named "${IMPLEMENTER_PROFILE}".` };
+
+  const root = await addRepoToPaseo(paseo, triage.repo);
+  const { workspace } = await ticketWorktree(paseo, root, branch, `${branch}: on-call fix`);
+  const prompt = `Fix this on-call item. You are on branch \`${branch}\` in a fresh worktree off the default branch; keep that branch name.
+
+Item: ${job.target}
+Summary: ${triage.summary}
+
+Triage analysis:
+${triage.analysis}
+
+Suggested next actions:
+${triage.nextActions.map((a) => `- ${a}`).join("\n") || "(none)"}
+
+Follow the repository's conventions and run the focused tests. When the automated review passes, open the PR as a draft and include "Jira: ${branch}" in the description.${job.kind === "issue-triage" ? ` Reference the public issue ${job.target} with "Fixes" only if it fully resolves it.` : ""}`;
+  const agent = await workspace.agents.create({
+    config: agentConfigFromProfile(implementer),
+    title: `${branch}: on-call fix`.slice(0, 60),
+    prompt,
+    labels: { role: "implementer", ticket: branch },
+    metadata: { [META]: { role: "implementer", stage: "implementing", rounds: 0, ticket: branch } },
+  });
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.fix = { agentId: agent.id, branch, at: new Date().toISOString() };
+  });
+  await logActivity(`Started a fix for ${job.target} on branch ${branch}`);
+  return { ok: true, message: `Implementer started on branch ${branch}.`, agentId: agent.id };
+}
+
+/** Approve and merge one low-risk bot PR after re-checking it live. */
+export async function approveAndMerge(url: string): Promise<{ ok: boolean; message: string }> {
+  const row = botPrRows().find((r) => r.url === url);
+  if (!row || !isSafeBotPr(row)) return { ok: false, message: "Only bot PRs bucketed safe/easy with passing CI can be merged here." };
+  const live = await prStatus({ url });
+  if (!live || live.state !== "OPEN") return { ok: false, message: "The PR is no longer open." };
+  if (live.isDraft) return { ok: false, message: "The PR is a draft." };
+  if (live.ci !== "SUCCESS") return { ok: false, message: `CI is ${live.ci.toLowerCase()} now; not merging.` };
+  const view = JSON.parse(await run("gh", ["pr", "view", url, "--json", "mergeable,reviewDecision"])) as { mergeable: string; reviewDecision: string };
+  if (view.mergeable === "CONFLICTING") return { ok: false, message: "The PR has conflicts." };
+
+  if (view.reviewDecision !== "APPROVED") {
+    await run("gh", ["pr", "review", url, "--approve", "--body", "Approved during on-call (low-risk dependency update, CI green)."]);
+  }
+  let merged: string | null = null;
+  let lastError = "";
+  for (const method of ["--squash", "--merge", "--rebase"]) {
+    try {
+      await run("gh", ["pr", "merge", url, method]);
+      merged = method.slice(2);
+      break;
+    } catch (error) {
+      lastError = (error as Error).message;
+      if (/required status|review|protected|policy|not mergeable|queue/i.test(lastError)) {
+        // Branch protection still pending: enable auto-merge instead.
+        if ((await tryRun("gh", ["pr", "merge", url, method, "--auto"])) !== null) {
+          merged = `${method.slice(2)} (auto-merge enabled)`;
+          break;
+        }
+      }
+    }
+  }
+  if (!merged) return { ok: false, message: `Approved, but merging failed: ${lastError.slice(0, 200)}` };
+  await updateState((s) => {
+    const id = `pr:${url}`;
+    const j = s.oncall.jobs[id];
+    const merge = { at: new Date().toISOString(), message: merged! };
+    if (j) j.merged = merge;
+    else s.oncall.jobs[id] = { id, kind: "botpr-analysis", target: url, title: row.label, state: "done", startedAt: merge.at, merged: merge };
+  });
+  await logActivity(`Approved and merged ${row.label}: ${row.title} (${merged})`);
+  return { ok: true, message: `${row.label}: approved and merged (${merged}).` };
+}
+
+export async function approveAndMergeAllSafe(): Promise<{ ok: boolean; message: string }> {
+  const jobs = (await loadState()).oncall.jobs;
+  const safe = botPrRows().filter((r) => isSafeBotPr(r) && !jobs[`pr:${r.url}`]?.merged);
+  if (!safe.length) return { ok: false, message: "No safe bot PRs with passing CI right now." };
+  const results: string[] = [];
+  let okCount = 0;
+  for (const row of safe) {
+    const result = await approveAndMerge(row.url).catch((e) => ({ ok: false, message: (e as Error).message }));
+    if (result.ok) okCount += 1;
+    else results.push(`${row.label}: ${result.message}`);
+  }
+  return { ok: okCount > 0, message: `Merged ${okCount} of ${safe.length}.${results.length ? ` ${results.join(" · ")}` : ""}` };
+}
+
+export async function toggleDuty(index: string, done: boolean): Promise<{ ok: boolean; message: string }> {
+  const week = mondayOf(new Date());
+  await updateState((s) => {
+    s.oncall.duties[week] = { ...(s.oncall.duties[week] ?? {}), [index]: done };
+  });
+  return { ok: true, message: done ? "Done" : "Not done" };
+}
+
+export async function draftWeeklySummary(paseo: PaseoApi): Promise<{ ok: boolean; message: string }> {
+  const state = await loadState();
+  const week = mondayOf(new Date());
+  const since = new Date(`${week}T00:00:00`).getTime();
+  const activity = state.oncall.activity.filter((a) => new Date(a.at).getTime() >= since).map((a) => `${a.at.slice(0, 10)} ${a.text}`);
+  const items = Object.values(state.oncall.help.items).filter((i) => i.active);
+  const queue = [
+    ...items.map((i) => {
+      const t = state.oncall.jobs[`help:${i.key}`]?.triage;
+      return `- ${i.key} (${i.status}, ${i.priority}, assignee ${i.assignee ?? "none"}): ${i.summary}${t ? ` — waiting on ${t.waitingOn}; ${t.summary}` : ""}`;
+    }),
+    `- Dashboard "Start here": ${section("Start here")?.summary ?? "unknown"}`,
+  ].join("\n");
+  await launchJob(paseo, { id: `weekly:${week}`, kind: "weekly-summary", target: week, title: `Weekly summary ${week}`, prompt: weeklySummaryPrompt({ week, activity, queue }) });
+  return { ok: true, message: "Drafting the weekly summary…" };
+}

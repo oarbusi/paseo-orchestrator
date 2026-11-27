@@ -210,7 +210,7 @@ export async function createPendingReview(input: {
   };
 }
 
-async function runWithStdin(cmd: string, args: string[], stdin: string): Promise<string> {
+export async function runWithStdin(cmd: string, args: string[], stdin: string): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(cmd, args, { env: EXEC_ENV });
     let stdout = "";

@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { MyPrsScreen, MyPrsSidebarItem } from "./client/my-prs";
 import { NonEpicScreen, NonEpicSidebarItem } from "./client/nonepic";
+import { OncallScreen, OncallSidebarItem } from "./client/oncall";
 import { ReviewsScreen, ReviewsSidebarItem } from "./client/reviews";
 import { babysitStartRpc, nonEpicTriageRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 
@@ -84,7 +85,22 @@ export default function contribute(client: PluginClientContext) {
       openScreen({ screenId: "non-epic" });
     },
   });
+  const removeOncallScreen = client.addScreen({ id: "oncall", title: "On-call", Component: OncallScreen });
+  const removeOncallSidebar = client.addSidebarHeaderItem({ id: "oncall", title: "On-call", Component: OncallSidebarItem });
+  const removeOncallItem = client.addCommandCenterItem({
+    id: "oncall",
+    title: "Orchestrator: on-call (HELP)",
+    icon: "Siren",
+    keywords: ["oncall", "on-call", "help", "rota", "dashboard", "orchestrator"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: "oncall" });
+    },
+  });
   return () => {
+    removeOncallScreen();
+    removeOncallSidebar();
+    removeOncallItem();
     removeNonEpicScreen();
     removeNonEpicSidebar();
     removeNonEpicItem();

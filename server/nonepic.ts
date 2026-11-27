@@ -40,7 +40,7 @@ async function branchIsDisposable(root: string, branch: string, base: string): P
  * A worktree workspace on the ticket's branch (always the Jira key). A leftover branch with no commits
  * of its own is recreated from the latest default branch; one with work on it is checked out as is.
  */
-async function ticketWorktree(paseo: PaseoApi, root: string, key: string, title: string) {
+export async function ticketWorktree(paseo: PaseoApi, root: string, key: string, title: string) {
   const base = await defaultBranch(root);
   await tryRun("git", ["fetch", "origin", base], root);
   const disposable = await branchIsDisposable(root, key, base);

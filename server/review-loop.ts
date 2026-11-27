@@ -185,7 +185,7 @@ export async function answerReadOnly(paseo: PaseoApi, agentId: string, req: Agen
   const readOnly =
     command !== null &&
     !/[;&|`$><]/.test(command) &&
-    /^(git (-C \S+ )?(diff|log|show|status|blame|merge-base|rev-parse|ls-files|grep)|gh pr (view|diff|checks)|gh repo view|gh api (?!.*-X)(?!.*--method)|ls|cat|head|tail|wc|rg|grep)\b/.test(command);
+    /^(git (-C \S+ )?(diff|log|show|status|blame|merge-base|rev-parse|ls-files|grep)|gh pr (view|diff|checks)|gh (issue|run|release) view|gh run list|gh repo view|gh api (?!.*-X)(?!.*--method)(?!.*-f )(?!.*-F )|ls|cat|head|tail|wc|rg|grep)\b/.test(command);
   await ref.respondToPermission({
     requestId: req.id,
     response: readOnly
