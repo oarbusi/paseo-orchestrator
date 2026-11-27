@@ -12,7 +12,7 @@ import { loadState, updateState, type ReviewedEntry } from "./state";
 const PR_STATE_TTL_MS = 10 * 60 * 1000;
 const prCache = new Map<
   string,
-  { at: number; state: ReviewItem["prState"]; title: string; author: string; url: string; mine?: string | null }
+  { at: number; state: ReviewItem["prState"]; title: string; author: string; url: string; mine?: string | null; isDraft?: boolean }
 >();
 let viewer: string | null = null;
 
@@ -34,13 +34,13 @@ async function prInfo(key: string, entry: ReviewedEntry) {
   const [repo, number] = key.split("#");
   try {
     const view = JSON.parse(
-      await run("gh", ["pr", "view", number, "-R", repo, "--json", "state,title,author,url"]),
-    ) as { state: string; title: string; author: { login: string }; url: string };
+      await run("gh", ["pr", "view", number, "-R", repo, "--json", "state,title,author,url,isDraft"]),
+    ) as { state: string; title: string; author: { login: string }; url: string; isDraft: boolean };
     const state = (["OPEN", "MERGED", "CLOSED"].includes(view.state) ? view.state : "UNKNOWN") as ReviewItem["prState"];
     // The user's own review, so an approval shows on the card within the cache TTL.
     viewer = viewer ?? (await viewerLogin().catch(() => null));
     const mine = viewer ? await myLatestReview(repo, Number(number), viewer) : null;
-    const info = { at: Date.now(), state, title: view.title, author: view.author.login, url: view.url, mine };
+    const info = { at: Date.now(), state, title: view.title, author: view.author.login, url: view.url, mine, isDraft: view.isDraft };
     prCache.set(key, info);
     return info;
   } catch {
@@ -172,6 +172,8 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         suggestedAction: entry.suggestedAction ?? null,
         summary: entry.summary ?? null,
         prState: info.state,
+        // The author may convert a PR back to draft after it was reviewed.
+        isDraft: info.state === "OPEN" && Boolean(info.isDraft),
         // Archiving the reviewer session counts as done.
         seen: Boolean(entry.seenAt) || reviewState === "archived",
         reviewCount: entry.reviewCount ?? 1,
@@ -192,7 +194,7 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
     });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
-  const unseen = items.filter((i) => !i.seen && i.prState === "OPEN").length;
+  const unseen = items.filter((i) => !i.seen && i.prState === "OPEN" && !i.isDraft).length;
   const mapping: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
   const compared = items.filter((i) => i.suggestedAction && i.myAction);
   const agreement = {

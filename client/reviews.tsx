@@ -108,6 +108,7 @@ function statusChips(
     : null;
   if (item.prState === "MERGED") return [{ label: "Merged", color: MERGED_PURPLE }, ...(mine ? [mine] : [])];
   if (item.prState === "CLOSED") return [{ label: "Closed", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
+  if (item.isDraft) return [{ label: "Draft", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
   const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState);
   if (inProgress) return [suggestion];
   return [mine ?? suggestion];
@@ -166,7 +167,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
 
   const { items, olderCount } = useMemo(() => {
     const all = data?.items ?? [];
-    if (filter === "new") return { items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN"), olderCount: 0 };
+    if (filter === "new") return { items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN" && !i.isDraft), olderCount: 0 };
     if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN"), olderCount: 0 };
     // All: hidden cards and PRs closed more than N days ago stay out unless "Show older" is on.
     const cutoff = Date.now() - (data?.allTabClosedDays ?? 5) * 24 * 60 * 60 * 1000;
@@ -242,7 +243,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         const v = verdict(item, theme);
         const merged = item.prState === "MERGED";
         const closed = item.prState === "CLOSED";
-        const approved = !merged && !closed && item.myAction === "APPROVED";
+        const approved = !merged && !closed && !item.isDraft && item.myAction === "APPROVED";
         const chips = statusChips(item, v, theme);
         return (
           <View
@@ -252,12 +253,14 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
               borderWidth: 1,
               borderColor: merged
                 ? MERGED_PURPLE
-                : approved
+                : item.isDraft
+                  ? theme.colors.foregroundMuted
+                  : approved
                   ? theme.colors.statusSuccess
                   : !item.seen && !closed
                     ? theme.colors.accent
                     : theme.colors.border,
-              borderLeftWidth: merged || approved ? 4 : 1,
+              borderLeftWidth: merged || approved || item.isDraft ? 4 : 1,
               opacity: closed ? 0.7 : 1,
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
