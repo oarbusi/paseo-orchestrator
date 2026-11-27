@@ -30,6 +30,8 @@ export const reviewItemSchema = z.object({
   suggestedAction: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]).nullable(),
   summary: z.string().nullable(),
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
+  /** Open PR that is (back) in draft. */
+  isDraft: z.boolean(),
   seen: z.boolean(),
   reviewCount: z.number(),
   /** For "not-in-paseo": whether a clone already exists under ~/Documents/repositories. */
