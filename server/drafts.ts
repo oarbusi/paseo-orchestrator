@@ -24,7 +24,14 @@ function parseDraft(text: string): { summary: string; comments: DraftComment[] }
   return { summary: typeof parsed.summary === "string" ? parsed.summary : "", comments };
 }
 
-async function runDraft(paseo: PaseoApi, key: string, agentId: string, url: string): Promise<void> {
+async function runDraft(
+  paseo: PaseoApi,
+  key: string,
+  agentId: string,
+  url: string,
+  previousSummary?: string,
+  legacyDraft = false,
+): Promise<void> {
   const [repo, num] = key.split("#");
   try {
     const ref = paseo.agents.ref(agentId);
@@ -40,15 +47,16 @@ async function runDraft(paseo: PaseoApi, key: string, agentId: string, url: stri
       summary: draft.summary,
       comments: draft.comments,
       diff: await prDiff(url),
+      previousSummary,
+      replaceBody: legacyDraft,
     });
-    const message = `${result.inline} inline comment(s)${result.inBody ? `, ${result.inBody} in the summary` : ""}. Edit and submit on GitHub.`;
-    await updateEntry(key, { draft: { state: "drafted", url: result.url, message, at: new Date().toISOString() } });
+    const message = `${result.inline} inline comment(s)${result.inBody ? `, ${result.inBody} in the summary` : ""}${result.reused ? " added to your existing pending review" : ""}. Edit and submit on GitHub.`;
+    await updateEntry(key, { draft: { state: "drafted", url: result.url, message, at: new Date().toISOString(), summary: result.body } });
     await notify("Draft review ready", `${key}: ${message}`, `draft:${key}`);
   } catch (error) {
     let message = (error as Error).message;
-    if (/one pending review/i.test(message)) message = "You already have a pending review on this PR. Submit or discard it on GitHub first.";
     console.error(`[drafts] ${key}:`, error);
-    await updateEntry(key, { draft: { state: "failed", message: message.slice(0, 300), at: new Date().toISOString() } });
+    await updateEntry(key, { draft: { state: "failed", message: message.slice(0, 300), at: new Date().toISOString(), summary: previousSummary } });
   }
 }
 
@@ -61,7 +69,10 @@ export async function startDraft(paseo: PaseoApi, key: string): Promise<{ starte
   if (!snapshot) return { started: false, message: "The reviewer session no longer exists." };
   if (snapshot.agent.status === "running") return { started: false, message: "The reviewer is busy; try again when it is idle." };
   const url = entry.url ?? `https://github.com/${key.replace("#", "/pull/")}`;
-  await updateEntry(key, { draft: { state: "drafting", at: new Date().toISOString() } });
-  void runDraft(paseo, key, entry.agentId, url);
+  const previousSummary = entry.draft?.summary;
+  await updateEntry(key, { draft: { state: "drafting", at: new Date().toISOString(), summary: previousSummary } });
+  // Drafts made before summaries were recorded were all written by the plugin.
+  const legacyDraft = entry.draft?.state === "drafted" && previousSummary === undefined;
+  void runDraft(paseo, key, entry.agentId, url, previousSummary, legacyDraft);
   return { started: true, message: "Drafting the GitHub review…" };
 }

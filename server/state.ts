@@ -33,7 +33,7 @@ export interface ReviewedEntry {
   /** The user's own latest submitted review state on GitHub, for calibration. */
   myAction?: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED";
   /** Draft (pending) GitHub review created from the findings. */
-  draft?: { state: "drafting" | "drafted" | "failed"; url?: string; message?: string; at: string };
+  draft?: { state: "drafting" | "drafted" | "failed"; url?: string; message?: string; at: string; summary?: string };
 }
 
 /** A PR opened by an implementer agent and watched by it. */
