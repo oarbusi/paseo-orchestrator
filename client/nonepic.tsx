@@ -40,6 +40,7 @@ function prChip(t: Ticket, theme: PluginTheme): { label: string; color: string }
 }
 
 function effortChip(t: Ticket, theme: PluginTheme): { label: string; color: string } {
+  if (t.jira?.done) return { label: "Ticket closed", color: theme.colors.foregroundMuted };
   const fromPr = prChip(t, theme);
   if (fromPr) return fromPr;
   if (t.started) return { label: t.started.mode === "plan" ? "Planning" : "Started", color: theme.colors.accent };
@@ -172,7 +173,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
               gap: 8,
-              opacity: t.hidden ? 0.6 : 1,
+              opacity: t.hidden ? 0.6 : t.jira?.done ? 0.75 : 1,
             }}
           >
             <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
@@ -217,11 +218,16 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             {t.pr ? (
               <Text style={t.pr.state === "MERGED" ? { ...body, color: MERGED_PURPLE, fontWeight: "600" } : body}>
                 PR #{t.pr.number}: {t.pr.label}
-                {t.pr.state === "MERGED" ? " · close the ticket in Jira when you're ready" : ""}
+                {t.pr.state === "MERGED" && !t.jira?.done ? " · close the ticket in Jira when you're ready" : ""}
                 {t.pr.state === "OPEN" && !t.pr.isDraft && t.pr.reviewDecision === "APPROVED" && !t.pr.readyToMerge ? " (approved)" : ""}
               </Text>
             ) : t.started ? (
               <Text style={muted}>No PR yet (looks for branch {t.key}).</Text>
+            ) : null}
+            {t.jira?.done ? (
+              <Text style={{ ...body, fontWeight: "600" }}>
+                Ticket is {t.jira.status} in Jira. Hide this card when you're done with it.
+              </Text>
             ) : null}
 
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
@@ -246,12 +252,13 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               {t.pr ? (
                 <Button theme={theme} primary={t.pr.readyToMerge} label={`PR #${t.pr.number}`} onPress={() => void openExternalUrl(t.pr!.url)} />
               ) : null}
-              <Button theme={theme} primary={t.pr?.state === "MERGED"} label="Jira" onPress={() => void openExternalUrl(t.url)} />
+              <Button theme={theme} primary={t.pr?.state === "MERGED" && !t.jira?.done} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {!t.started && t.triage.state !== "running" && t.triage.state !== "pending" ? (
                 <Button theme={theme} label="Re-triage" onPress={() => void act(`re:${t.key}`, () => retriageCall({ key: t.key }))} />
               ) : null}
               <Button
                 theme={theme}
+                primary={Boolean(t.jira?.done) && !t.hidden}
                 label={t.hidden ? "Unhide" : "Hide"}
                 onPress={() => void act(`hide:${t.key}`, async () => ({ ...(await hideCall({ keys: [t.key], hidden: !t.hidden })), message: t.hidden ? "Unhidden" : "Hidden" }))}
               />

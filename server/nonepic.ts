@@ -403,6 +403,19 @@ async function ticketPr(repo: string, branch: string): Promise<TicketPr | null> 
   return pr;
 }
 
+const jiraStatusCache = new Map<string, { at: number; status: string; done: boolean }>();
+
+/** Current Jira status of a started ticket (read-only), cached like the PR status. */
+async function ticketJiraStatus(key: string): Promise<{ status: string; done: boolean } | null> {
+  const cached = jiraStatusCache.get(key);
+  if (cached && Date.now() - cached.at < PR_TTL_MS) return cached;
+  const ticket = await getTicket(key).catch(() => null);
+  if (!ticket) return cached ?? null;
+  const entry = { at: Date.now(), status: ticket.status, done: ticket.statusCategory === "done" };
+  jiraStatusCache.set(key, entry);
+  return entry;
+}
+
 export async function nonEpicView() {
   const { nonEpic } = await loadState();
   const tickets = nonEpic.order.map((k) => nonEpic.tickets[k]).filter(Boolean);
@@ -437,6 +450,7 @@ export async function nonEpicView() {
       },
       started: t.started ? { at: t.started.at, mode: t.started.mode, agentId: t.started.agentId, jira: t.started.jira } : null,
       pr: t.started ? await ticketPr(t.started.repo, t.key) : null,
+      jira: t.started ? await ticketJiraStatus(t.key).then((j) => (j ? { status: j.status, done: j.done } : null)) : null,
     }))),
   };
 }

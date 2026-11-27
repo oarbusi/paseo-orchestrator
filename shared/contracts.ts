@@ -150,6 +150,8 @@ export const ticketSchema = z.object({
   started: z
     .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
     .nullable(),
+  /** Current Jira status for started tickets; done = closed/resolved. */
+  jira: z.object({ status: z.string(), done: z.boolean() }).nullable(),
   /** PR opened from the ticket's branch, once there is one. */
   pr: z
     .object({

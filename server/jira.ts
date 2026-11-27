@@ -43,6 +43,8 @@ export interface JiraTicket {
   type: string;
   priority: string;
   status: string;
+  /** Jira status category: "new", "indeterminate" or "done". */
+  statusCategory: string;
   components: string[];
   labels: string[];
   updated: string;
@@ -58,7 +60,7 @@ interface RawIssue {
     assignee?: { name: string; displayName: string } | null;
     reporter?: { displayName: string } | null;
     priority?: { name: string };
-    status?: { name: string };
+    status?: { name: string; statusCategory?: { key: string } };
     components?: Array<{ name: string }>;
     labels?: string[];
     updated: string;
@@ -81,6 +83,7 @@ function toTicket(issue: RawIssue): JiraTicket {
     type: f.issuetype?.name ?? "",
     priority: f.priority?.name ?? "",
     status: f.status?.name ?? "",
+    statusCategory: f.status?.statusCategory?.key ?? "",
     components: (f.components ?? []).map((c) => c.name),
     labels: f.labels ?? [],
     updated: f.updated,
