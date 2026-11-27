@@ -60,8 +60,8 @@ function Card({ theme, compact, accent, children }: { theme: Theme; compact: boo
 
 function SectionTitle({ theme, title, right }: { theme: Theme; title: string; right?: ReactNode }) {
   return (
-    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700" }}>{title}</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 8 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700", flexShrink: 1 }}>{title}</Text>
       {right}
     </View>
   );
@@ -149,12 +149,12 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           : { label: "Not on call", color: theme.colors.foregroundMuted };
   const safeCount = data.botPrs.filter((p) => p.safe && !p.job?.merged).length;
 
-  function AgentButton({ job }: { job: OncallJobView }) {
+  function renderAgentButton(job: OncallJobView) {
     const id = job?.fix?.agentId ?? job?.agentId;
     return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id })} /> : null;
   }
 
-  function Analysis({ id, job }: { id: string; job: OncallJobView }) {
+  function renderAnalysis(id: string, job: OncallJobView) {
     const text = job?.triage?.analysis || job?.text;
     if (!text || job?.state !== "done") return null;
     const open = expanded[id];
@@ -166,7 +166,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     );
   }
 
-  function Triage({ id, job, destination }: { id: string; job: OncallJobView; destination: "jira" | "github" }) {
+  function renderTriage(id: string, job: OncallJobView, destination: "jira" | "github") {
     const t = job?.triage;
     if (!t || job?.state !== "done") return job?.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{job.error}</Text> : null;
     const missing = t.requiredInfo.filter((r) => r.status !== "provided");
@@ -197,7 +197,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           </View>
         ) : null}
         {job.posted ? <Text style={muted}>Replied {timeAgo(job.posted.at)}</Text> : null}
-        <Analysis id={id} job={job} />
+        {renderAnalysis(id, job)}
       </View>
     );
   }
@@ -207,7 +207,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
       {/* Status and schedule */}
       <Card theme={theme} compact={layout.compact}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>On-call · week of {data.week}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600", flex: 1 }}>On-call · week of {data.week}</Text>
           <Chip label={statusChip.label} color={statusChip.color} theme={theme} />
         </View>
         <Text style={muted}>
@@ -237,14 +237,14 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           <Button theme={theme} label={busy === "sync" || isFetching ? "Refreshing…" : "Refresh now"} onPress={() => void act("sync", () => calls.sync({}))} />
         </View>
         {data.covers.map((c) => (
-          <View key={c.from} style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <View key={c.from} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
             <Text style={muted}>
               Covering {new Date(c.from).toLocaleString()} → {new Date(c.until).toLocaleTimeString()}
             </Text>
             <Button theme={theme} label="Remove" onPress={() => void act("uncover", () => calls.uncover({ from: c.from }))} />
           </View>
         ))}
-        {data.startHere ? <Text style={body}>Start here: {data.startHere}</Text> : null}
+        {data.startHere ? <Markdown>{`**Start here:** ${data.startHere}`}</Markdown> : null}
       </Card>
 
       {/* HELP */}
@@ -286,7 +286,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
-            <Triage id={id} job={t.job} destination="jira" />
+            {renderTriage(id, t.job, "jira")}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {t.job?.triage?.reply && !t.job.posted ? (
                 <Button
@@ -299,7 +299,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               {t.job?.triage?.fixable && !t.job.fix ? (
                 <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
               ) : null}
-              <AgentButton job={t.job} />
+              {renderAgentButton(t.job)}
               <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {t.job?.state !== "running" ? (
                 <Button theme={theme} label={t.job ? "Re-triage" : "Triage"} onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "help-triage", target: t.key }))} />
@@ -326,7 +326,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
-            <Triage id={id} job={i.job} destination="github" />
+            {renderTriage(id, i.job, "github")}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {i.job?.triage?.reply && !i.job.posted ? (
                 <Button
@@ -339,7 +339,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               {i.job?.triage?.fixable && !i.job.fix ? (
                 <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
               ) : null}
-              <AgentButton job={i.job} />
+              {renderAgentButton(i.job)}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(i.url)} />
               {i.job?.state !== "running" ? (
                 <Button theme={theme} label={i.job ? "Re-triage" : "Triage"} onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "issue-triage", target: i.url }))} />
@@ -382,7 +382,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
-            <Analysis id={id} job={p.job} />
+            {renderAnalysis(id, p.job)}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {p.safe && !p.job?.merged ? (
                 <Button theme={theme} primary label={busy === `merge:${id}` ? "Merging…" : "Approve & merge"} onPress={() => void act(`merge:${id}`, () => calls.merge({ url: p.url }))} />
@@ -390,7 +390,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               {!p.job?.merged && p.job?.state !== "running" && p.bucket !== "cluster-first" ? (
                 <Button theme={theme} label={p.job ? "Re-analyze" : "Analyze"} onPress={() => void act(`an:${id}`, () => calls.runJob({ kind: "botpr-analysis", target: p.url }))} />
               ) : null}
-              <AgentButton job={p.job} />
+              {renderAgentButton(p.job)}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(p.url)} />
             </View>
           </Card>
@@ -412,12 +412,12 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
-            <Analysis id={`sec:${s.key}`} job={s.job} />
+            {renderAnalysis(`sec:${s.key}`, s.job)}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {s.job?.state !== "running" ? (
                 <Button theme={theme} label={s.job ? "Re-analyze" : "Analyze"} onPress={() => void act(`sec:${s.key}`, () => calls.runJob({ kind: "security-analysis", target: s.key }))} />
               ) : null}
-              <AgentButton job={s.job} />
+              {renderAgentButton(s.job)}
               {s.scopeUrl ? <Button theme={theme} label="Alerts" onPress={() => void openExternalUrl(s.scopeUrl!)} /> : null}
               {s.ruleUrl ? <Button theme={theme} label="Advisory" onPress={() => void openExternalUrl(s.ruleUrl!)} /> : null}
             </View>
@@ -431,20 +431,20 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
         const noise = t.status.includes("🟡") || t.status.includes("🟢");
         return (
           <Card key={t.runUrl || t.date} theme={theme} compact={layout.compact} accent={noise ? undefined : theme.colors.statusDanger}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+            <View style={{ gap: 8 }}>
               <Text style={body}>
                 {t.status} {t.date} · {t.summary}
               </Text>
-              <View style={{ flexDirection: "row", gap: 6 }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                 {!noise && t.job?.state !== "running" ? (
                   <Button theme={theme} label={t.job ? "Re-investigate" : "Investigate"} onPress={() => void act(`test:${t.runUrl}`, () => calls.runJob({ kind: "test-investigation", target: t.runUrl }))} />
                 ) : null}
                 {t.job?.state === "running" ? <Text style={muted}>Investigating…</Text> : null}
-                <AgentButton job={t.job} />
+                {renderAgentButton(t.job)}
                 {t.runUrl ? <Button theme={theme} label="Run" onPress={() => void openExternalUrl(t.runUrl)} /> : null}
               </View>
             </View>
-            <Analysis id={`test:${t.runUrl}`} job={t.job} />
+            {renderAnalysis(`test:${t.runUrl}`, t.job)}
           </Card>
         );
       })}
@@ -472,7 +472,9 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
       {data.duties.map((d) => (
         <View key={d.index} style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
           <Button theme={theme} primary={d.done} label={d.done ? "✓" : "○"} onPress={() => void act(`duty:${d.index}`, () => calls.duty({ index: d.index, done: !d.done }))} />
-          <Text style={{ ...body, flex: 1, opacity: d.done ? 0.6 : 1 }}>{d.text}</Text>
+          <View style={{ flex: 1, opacity: d.done ? 0.6 : 1 }}>
+            <Markdown>{d.text}</Markdown>
+          </View>
         </View>
       ))}
       {data.weekly?.state === "done" && data.weekly.text ? (

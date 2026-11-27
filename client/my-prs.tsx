@@ -154,7 +154,15 @@ function PrCard(props: {
       style={{
         backgroundColor: theme.colors.surface1,
         borderWidth: 1,
-        borderColor: b && needsYou(b) ? theme.colors.statusDanger : b ? theme.colors.accent : theme.colors.border,
+        borderColor:
+          b && needsYou(b)
+            ? theme.colors.statusDanger
+            : row.isDraft
+              ? theme.colors.foregroundMuted
+              : b
+                ? theme.colors.accent
+                : theme.colors.border,
+        borderLeftWidth: (b && needsYou(b)) || row.isDraft ? 4 : 1,
         borderRadius: 12,
         padding: props.compact ? 12 : 16,
         gap: 8,
