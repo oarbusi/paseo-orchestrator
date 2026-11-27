@@ -52,7 +52,7 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
 
 export function Chip({ label, color, theme }: { label: string; color: string; theme: PluginTheme }) {
   return (
-    <View style={{ borderWidth: 1, borderColor: color, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 }}>
+    <View style={{ borderWidth: 1, borderColor: color, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, flexShrink: 0, alignSelf: "flex-start" }}>
       <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{label}</Text>
     </View>
   );
@@ -68,6 +68,7 @@ export function Button({ label, onPress, theme, primary }: { label: string; onPr
         paddingHorizontal: 10,
         paddingVertical: 6,
         borderRadius: 8,
+        alignSelf: "flex-start",
         backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
       }}
     >
