@@ -247,7 +247,8 @@ export function parseTriage(text: string): Partial<TicketTriage> {
 /** Called from the turn hook when a triage agent finishes. */
 export async function onTriageDone(paseo: PaseoApi, agentId: string, key: string, text: string | null, ok: boolean): Promise<void> {
   const entry = (await loadState()).nonEpic.tickets[key];
-  if (!entry || entry.triage.agentId !== agentId) return;
+  // First completion only; later turns are the user chatting with the (unarchived) triage session.
+  if (!entry || entry.triage.agentId !== agentId || entry.triage.state !== "running") return;
   if (!ok || !text) {
     await setTriage(key, { state: "failed", error: "Triage agent did not finish." });
   } else {
