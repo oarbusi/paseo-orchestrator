@@ -3,9 +3,11 @@ import { MyPrsScreen, MyPrsSidebarItem } from "./client/my-prs";
 import { NonEpicScreen, NonEpicSidebarItem } from "./client/nonepic";
 import { OncallScreen, OncallSidebarItem } from "./client/oncall";
 import { ReviewsScreen, ReviewsSidebarItem } from "./client/reviews";
+import { OrchestratorSettings } from "./client/settings";
 import { babysitStartRpc, nonEpicTriageRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 
 export default function contribute(client: PluginClientContext) {
+  const removeSettings = client.addSettingsScreen({ id: "settings", title: "Orchestrator", icon: "Settings", Component: OrchestratorSettings });
   const removeScreen = client.addScreen({ id: "reviews", title: "PR reviews", Component: ReviewsScreen });
   const removeSidebar = client.addSidebarHeaderItem({ id: "reviews", title: "PR reviews", Component: ReviewsSidebarItem });
   const removeMyPrsScreen = client.addScreen({ id: "my-prs", title: "My PRs", Component: MyPrsScreen });
@@ -98,6 +100,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   return () => {
+    removeSettings();
     removeOncallScreen();
     removeOncallSidebar();
     removeOncallItem();

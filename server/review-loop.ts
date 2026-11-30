@@ -1,7 +1,8 @@
+import { feature, profileName } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import type { AgentPermissionRequest, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/server";
-import { IMPLEMENTER_PROFILE, MAX_REVIEW_ROUNDS, META, REVIEWER_PROFILE } from "./config";
+import { MAX_REVIEW_ROUNDS, META } from "./config";
 import { collectWorkDiff } from "./git";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import {
@@ -87,8 +88,8 @@ export async function startLoopReview(
     if (!diff) return "No changes against the base branch to review.";
     if (!options.force && diff.fingerprint === meta.lastFingerprint) return "Diff unchanged since the last review.";
 
-    const profile = await findProfile(paseo, REVIEWER_PROFILE);
-    if (!profile) return `No agent profile named "${REVIEWER_PROFILE}".`;
+    const profile = await findProfile(paseo, profileName("reviewer"));
+    if (!profile) return `No agent profile named "${profileName("reviewer")}".`;
 
     const round = rounds + 1;
     const reviewerMeta: ReviewerMeta = { role: "reviewer", kind: "loop", implementerId: agent.id, round };
@@ -200,7 +201,9 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
     server.addHook("agent.create.before", async ({ request }, { paseo }) => {
       setPaseo(paseo);
       if (readMeta(request.metadata)) return;
-      const profile = await findProfile(paseo, IMPLEMENTER_PROFILE);
+      // Sessions started by hand with the Implementer profile join the loop only when opted in.
+      if (!feature("reviewLoop") || !feature("tagManualImplementerSessions")) return;
+      const profile = await findProfile(paseo, profileName("implementer"));
       if (!profile) return;
       const config = request.config;
       const matches =
@@ -222,7 +225,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         metadata = { ...request.metadata, ...toJson(meta) };
       }
       if (!meta) return;
-      const extra = meta.role === "implementer" ? implementerInstructions() : reviewerInstructions();
+      const extra = meta.role === "implementer" ? implementerInstructions(feature("reviewLoop")) : reviewerInstructions();
       return {
         ...request,
         appendSystemPrompt: [...(request.appendSystemPrompt ?? []), extra],
@@ -250,6 +253,11 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
           return;
         }
         if (stage !== "implementing") return;
+        if (!feature("reviewLoop")) {
+          // No automated review: the implementer opens its own draft PR; babysit it once it exists.
+          await trackImplementerPr(paseo, event.agent);
+          return;
+        }
         await startLoopReview(paseo, event.agent, meta);
       } catch (error) {
         console.error(`[review-loop] ${event.agent.id}:`, error);

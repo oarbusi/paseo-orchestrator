@@ -2,6 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { pollOnce, startPendingReview, startPoller } from "./server/poller";
 import { registerReviewLoop, reviewNow } from "./server/review-loop";
 import { getPaseo, setPaseo } from "./server/runtime";
+import { feature, initSettings } from "./server/settings";
 import { refreshBabysat } from "./server/babysit";
 import { WATCH_INTERVAL_MS } from "./server/config";
 import { installScripts } from "./server/scripts";
@@ -26,6 +27,7 @@ import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktre
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
+  const stopSettings = initSettings(server);
   const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
@@ -69,6 +71,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(nonEpicTriageRpc, (_input, { paseo }) => {
     setPaseo(paseo);
+    if (!feature("nonEpic")) return { started: false, message: "The Non-epic page is turned off in the plugin settings." };
     return runTriage(paseo);
   });
   server.handle(nonEpicRetriageRpc, ({ key }, { paseo }) => retriage(paseo, key));
@@ -85,7 +88,7 @@ export default function contribute(server: PluginServerContext) {
     return fn(paseo);
   };
   server.handle(oncallViewRpc, withPaseo((p) => oncallView(p)));
-  server.handle(oncallSyncRpc, withPaseo((p) => syncOncall(p, { force: true })));
+  server.handle(oncallSyncRpc, withPaseo(async (p) => (feature("oncall") ? syncOncall(p, { force: true }) : { ok: false, message: "On-call is turned off in the plugin settings." })));
   server.handle(oncallWeekRpc, ({ on }) => setWeek(on));
   server.handle(oncallCoverRpc, ({ day }) => addCover(day));
   server.handle(oncallUncoverRpc, ({ from }) => removeCover(from));
@@ -100,6 +103,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(oncallWeeklyRpc, withPaseo((p) => draftWeeklySummary(p)));
 
   return () => {
+    stopSettings();
     clearInterval(oncallTimer);
     clearInterval(watcher);
     stopPoller();

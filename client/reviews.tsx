@@ -1,3 +1,4 @@
+import { useFeature } from "./settings";
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
@@ -387,8 +388,10 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
 }
 
 export function ReviewsSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const enabled = useFeature("prReviews");
   const { data } = useReviews();
   const unseen = data?.unseen ?? 0;
+  if (!enabled) return null;
   return (
     <SidebarRow
       icon="GitPullRequest"

@@ -1,13 +1,6 @@
+import { profileName, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
-import {
-  IMPLEMENTER_PROFILE,
-  MAX_CI_FIX_ATTEMPTS,
-  META,
-  CI_FAILURE_MAX_WAIT_MS,
-  WAKE_DEBOUNCE_MS,
-  WAKE_MAX_WAIT_MS,
-  worktreesAllowed,
-} from "./config";
+import { MAX_CI_FIX_ATTEMPTS, META, CI_FAILURE_MAX_WAIT_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "./config";
 import { run } from "./exec";
 import { prStatus, unaddressedCount, unaddressedItems, viewerLogin, type PrStatus, type UnaddressedItem } from "./github";
 import { notify } from "./notify";
@@ -196,8 +189,8 @@ export async function adoptPr(paseo: PaseoApi, rawUrl: string): Promise<{ starte
   if (!worktreesAllowed(repo)) return { started: false, message: `${repo} is excluded from worktrees (too large), so it can't be babysat.` };
   const root = await localRepoRoot(paseo, repo);
   if (!root) return { started: false, message: `${repo} is not a local Paseo project. Add it in Paseo first.` };
-  const profile = await findProfile(paseo, IMPLEMENTER_PROFILE);
-  if (!profile) return { started: false, message: `No agent profile named "${IMPLEMENTER_PROFILE}".` };
+  const profile = await findProfile(paseo, profileName("implementer"));
+  if (!profile) return { started: false, message: `No agent profile named "${profileName("implementer")}".` };
 
   const workspace = await paseo.workspaces.create({
     title: `Babysit ${repo.split("/")[1]}#${num}`,

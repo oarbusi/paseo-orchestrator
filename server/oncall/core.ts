@@ -1,12 +1,6 @@
+import { feature, profileName, scratchDir, worktreesAllowed } from "../settings";
 import type { PaseoApi } from "@getpaseo/client";
-import {
-  FALLBACK_REVIEW_CWD,
-  IMPLEMENTER_PROFILE,
-  META,
-  ONCALL,
-  RESEARCHER_PROFILE,
-  worktreesAllowed,
-} from "../config";
+import { META, ONCALL } from "../config";
 import { run, tryRun } from "../exec";
 import { prStatus, runWithStdin } from "../github";
 import {
@@ -51,13 +45,13 @@ async function launchJob(
   paseo: PaseoApi,
   job: { id: string; kind: OncallJobKind; target: string; title: string; prompt: string; basedOn?: string },
 ): Promise<void> {
-  const profile = await findProfile(paseo, RESEARCHER_PROFILE);
-  if (!profile) throw new Error(`No agent profile named "${RESEARCHER_PROFILE}".`);
+  const profile = await findProfile(paseo, profileName("researcher"));
+  if (!profile) throw new Error(`No agent profile named "${profileName("researcher")}".`);
   const agent = await paseo.agents.create({
     config: agentConfigFromProfile(profile),
     title: job.title.slice(0, 60),
     prompt: job.prompt,
-    cwd: FALLBACK_REVIEW_CWD,
+    cwd: scratchDir(),
     labels: { role: "oncall" },
     metadata: { [META]: { role: "oncall-job", job: job.id } },
     background: true,
@@ -376,6 +370,7 @@ export async function syncOncall(paseo: PaseoApi, options: { force?: boolean } =
 
 /** Called every few minutes: syncs when on call and the last poll is older than the interval. */
 export async function oncallTick(paseo: PaseoApi): Promise<void> {
+  if (!feature("oncall")) return;
   const state = await loadState();
   if (!isActive(oncallStatus(state.oncall))) return;
   const last = state.oncall.help.lastPoll ? new Date(state.oncall.help.lastPoll).getTime() : 0;
@@ -545,8 +540,8 @@ export async function startFix(paseo: PaseoApi, jobId: string): Promise<{ ok: bo
     branch = keys.find((k) => k.startsWith("CLOUDP-")) ?? keys[0] ?? null;
   }
   if (!branch) return { ok: false, message: "No Jira key is linked to this issue; create or link a ticket first." };
-  const implementer = await findProfile(paseo, IMPLEMENTER_PROFILE);
-  if (!implementer) return { ok: false, message: `No agent profile named "${IMPLEMENTER_PROFILE}".` };
+  const implementer = await findProfile(paseo, profileName("implementer"));
+  if (!implementer) return { ok: false, message: `No agent profile named "${profileName("implementer")}".` };
 
   const root = await addRepoToPaseo(paseo, triage.repo);
   const { workspace } = await ticketWorktree(paseo, root, branch, `${branch}: on-call fix`);

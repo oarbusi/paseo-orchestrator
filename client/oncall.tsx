@@ -1,3 +1,4 @@
+import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
@@ -500,6 +501,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
 }
 
 export function OncallSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const enabled = useFeature("oncall");
   const { data } = useOncall();
   const active = data?.status === "on-call" || data?.status === "covering";
   const pending = data
@@ -507,6 +509,7 @@ export function OncallSidebarItem({ currentScreen, openScreen, theme }: PluginSi
       data.issues.filter((i) => !i.handledReason && i.job?.triage?.reply && !i.job.posted).length +
       data.botPrs.filter((p) => p.safe && !p.job?.merged).length
     : 0;
+  if (!enabled) return null;
   return (
     <SidebarRow
       icon="Siren"

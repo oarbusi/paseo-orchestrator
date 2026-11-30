@@ -1,18 +1,8 @@
+import { feature, profileName, scratchDir, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  FALLBACK_REVIEW_CWD,
-  MAX_DIFF_CHARS,
-  MAX_REVIEWS_PER_POLL,
-  META,
-  POLL_FIRST_DELAY_MS,
-  POLL_INTERVAL_MS,
-  PRUNE_CLOSED_DAYS,
-  REVIEWER_PROFILE,
-  isBotAuthor,
-  worktreesAllowed,
-} from "./config";
+import { MAX_DIFF_CHARS, MAX_REVIEWS_PER_POLL, META, POLL_FIRST_DELAY_MS, POLL_INTERVAL_MS, PRUNE_CLOSED_DAYS, isBotAuthor } from "./config";
 import { run, tryRun } from "./exec";
 import { compareDiff, myLatestReview, prDiff, prStatus, viewerLogin } from "./github";
 import { addRepoToPaseo, localRepoRoot, worktreeRepoRoot } from "./projects";
@@ -52,8 +42,8 @@ async function launchReviewer(
   prompt: (localCheckout: boolean) => string,
   options: { diffOnly?: boolean } = {},
 ): Promise<{ agentId: string; workspaceId?: string }> {
-  const profile = await findProfile(paseo, REVIEWER_PROFILE);
-  if (!profile) throw new Error(`No agent profile named "${REVIEWER_PROFILE}".`);
+  const profile = await findProfile(paseo, profileName("reviewer"));
+  if (!profile) throw new Error(`No agent profile named "${profileName("reviewer")}".`);
   const root = options.diffOnly ? null : await worktreeRepoRoot(paseo, repo);
   if (root) {
     const workspace = await paseo.workspaces.create({
@@ -68,7 +58,7 @@ async function launchReviewer(
     const agent = await workspace.agents.create(reviewerOptions(profile, repo, number, prompt(true)));
     return { agentId: agent.id, workspaceId: workspace.id };
   }
-  const agent = await paseo.agents.create({ ...reviewerOptions(profile, repo, number, prompt(false)), cwd: FALLBACK_REVIEW_CWD });
+  const agent = await paseo.agents.create({ ...reviewerOptions(profile, repo, number, prompt(false)), cwd: scratchDir() });
   return { agentId: agent.id };
 }
 
@@ -276,6 +266,7 @@ async function cleanupClosed(
 let polling = false;
 
 export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: number; message: string }> {
+  if (!feature("prReviews")) return { started: 0, message: "PR reviews are turned off in the plugin settings." };
   const paseo = paseoOverride ?? getPaseo();
   if (!paseo) return { started: 0, message: "No daemon connection yet; will retry next poll." };
   if (polling) return { started: 0, message: "A poll is already running." };
