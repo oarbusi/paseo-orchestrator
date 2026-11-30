@@ -104,7 +104,9 @@ function parseTriage(text: string): OncallTriage {
 /** Turn hook: an on-call job agent finished. */
 export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string, text: string | null, ok: boolean): Promise<void> {
   const job = (await loadState()).oncall.jobs[jobId];
-  if (!job || job.agentId !== agentId) return;
+  // Only the job's first completion counts: once collected, the session is an ordinary one the user
+  // may unarchive and keep talking to without it being re-archived or its result overwritten.
+  if (!job || job.agentId !== agentId || job.state !== "running") return;
   const patch: Partial<OncallJob> = { state: "done", text: text ?? "", error: undefined };
   if (!ok || !text) Object.assign(patch, { state: "failed", error: "The agent did not finish." });
   else if (job.kind === "help-triage" || job.kind === "issue-triage") {

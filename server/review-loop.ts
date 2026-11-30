@@ -125,7 +125,9 @@ async function onReviewerDone(
   const implRef = paseo.agents.ref(meta.implementerId);
   const snapshot = await implRef.refresh();
   const implMeta = readMeta(snapshot?.agent.metadata ?? null);
-  if (!implMeta || implMeta.role !== "implementer" || implMeta.reviewerId !== reviewer.id) return;
+  // First completion only (stage still "reviewing"): if the user later chats with this reviewer, its
+  // replies must not be sent to the implementer again or re-archive the session.
+  if (!implMeta || implMeta.role !== "implementer" || implMeta.reviewerId !== reviewer.id || implMeta.stage !== "reviewing") return;
 
   if (!completed) {
     // Reviewer failed or was canceled: let the next implementer turn trigger a fresh review.
