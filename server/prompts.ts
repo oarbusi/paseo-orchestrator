@@ -3,10 +3,13 @@ import type { WorkDiff } from "./git";
 import { PR_REPLY, PR_RESOLVE, PR_UNADDRESSED } from "./scripts";
 
 /** Appended to every implementer session. Describes what happens around it, not how to code. */
-export function implementerInstructions(): string {
-  return `# Automated review and PR follow-up (paseo-orchestrator)
+export function implementerInstructions(reviewLoop = true): string {
+  const opening = reviewLoop
+    ? `An automated reviewer checks your diff after each turn in which your changes differ from the last review. Its findings arrive as a message. Address blocking findings, then end your turn. Do not commit, push or open a PR until you receive a message starting with "Automated review passed".`
+    : `When the change is complete and the focused tests pass, commit following the repository's conventions, push the branch, and open a draft PR with \`gh pr create --draft\` (follow the PR template if there is one).`;
+  return `# PR follow-up (paseo-orchestrator)
 
-An automated reviewer checks your diff after each turn in which your changes differ from the last review. Its findings arrive as a message. Address blocking findings, then end your turn. Do not commit, push or open a PR until you receive a message starting with "Automated review passed".
+${opening}
 
 After you open the draft PR, end your turn. Do not call subscribe_change_request: the orchestrator watches the PR and messages you, batched a few minutes after things settle, when CI fails, comments need a response, or a draft has green checks. On each wake-up:
 1. Failing checks: inspect with \`gh pr checks <url>\` and \`gh run view <run-id> --log-failed\`, fix the root cause, commit and push. Never skip or disable tests. If a failure is unrelated to your change and looks flaky, rerun once with \`gh run rerun <run-id> --failed\` and say so.

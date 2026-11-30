@@ -1,16 +1,7 @@
+import { profileName, reposDir, scratchDir, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { existsSync } from "node:fs";
-import {
-  COMPONENT_REPOS,
-  FALLBACK_REVIEW_CWD,
-  IMPLEMENTER_PROFILE,
-  META,
-  NON_EPIC,
-  PLANNER_PROFILE,
-  REPOS_DIR,
-  RESEARCHER_PROFILE,
-  worktreesAllowed,
-} from "./config";
+import { COMPONENT_REPOS, META, NON_EPIC } from "./config";
 import { tryRun } from "./exec";
 import { rollupCi } from "./github";
 import { extractJsonObject } from "./json";
@@ -78,8 +69,8 @@ async function triageLocation(
   repo: string | null,
   key: string,
 ): Promise<{ workspaceId?: string; root?: string; cwd: string; note: string }> {
-  const fallbackNote = `Local clones live under ${REPOS_DIR}; read them directly, or use read-only gh commands.`;
-  if (!repo) return { cwd: FALLBACK_REVIEW_CWD, note: fallbackNote };
+  const fallbackNote = `Local clones live under ${reposDir()}; read them directly, or use read-only gh commands.`;
+  if (!repo) return { cwd: scratchDir(), note: fallbackNote };
   const root = worktreesAllowed(repo) ? await localRepoRoot(paseo, repo) : null;
   if (root) {
     const { workspace, base, reusedBranch } = await ticketWorktree(paseo, root, key, `Triage ${key}`);
@@ -94,9 +85,9 @@ async function triageLocation(
   }
   const clone = await findLocalClone(repo);
   if (clone) {
-    return { cwd: FALLBACK_REVIEW_CWD, note: `A clone of ${repo} is at ${clone} (it may not be on the default branch; prefer \`git -C ${clone} show origin/HEAD:<path>\`).` };
+    return { cwd: scratchDir(), note: `A clone of ${repo} is at ${clone} (it may not be on the default branch; prefer \`git -C ${clone} show origin/HEAD:<path>\`).` };
   }
-  return { cwd: FALLBACK_REVIEW_CWD, note: `There is no local clone of ${repo}; use read-only gh commands to browse it. ${fallbackNote}` };
+  return { cwd: scratchDir(), note: `There is no local clone of ${repo}; use read-only gh commands to browse it. ${fallbackNote}` };
 }
 
 async function launchTriage(
@@ -104,8 +95,8 @@ async function launchTriage(
   ticket: JiraTicket,
   rank: number,
 ): Promise<{ agentId: string; workspaceId?: string; root?: string }> {
-  const profile = await findProfile(paseo, RESEARCHER_PROFILE);
-  if (!profile) throw new Error(`No agent profile named "${RESEARCHER_PROFILE}".`);
+  const profile = await findProfile(paseo, profileName("researcher"));
+  if (!profile) throw new Error(`No agent profile named "${profileName("researcher")}".`);
   const repo = mappedRepo(ticket.components);
   const location = await triageLocation(paseo, repo, ticket.key);
   const options = {
@@ -284,9 +275,9 @@ export async function startTicket(paseo: PaseoApi, key: string): Promise<{ start
   if (!worktreesAllowed(repo)) return { started: false, message: `${repo} is excluded from worktrees.` };
 
   const planFirst = entry.triage.effort === "needs-detail";
-  const [implementer, planner] = await Promise.all([findProfile(paseo, IMPLEMENTER_PROFILE), findProfile(paseo, PLANNER_PROFILE)]);
-  if (!implementer) return { started: false, message: `No agent profile named "${IMPLEMENTER_PROFILE}".` };
-  if (planFirst && !planner) return { started: false, message: `No agent profile named "${PLANNER_PROFILE}".` };
+  const [implementer, planner] = await Promise.all([findProfile(paseo, profileName("implementer")), findProfile(paseo, profileName("planner"))]);
+  if (!implementer) return { started: false, message: `No agent profile named "${profileName("implementer")}".` };
+  if (planFirst && !planner) return { started: false, message: `No agent profile named "${profileName("planner")}".` };
 
   const ticket = await getTicket(key);
   // Jira first, so a failure here leaves nothing half-created.

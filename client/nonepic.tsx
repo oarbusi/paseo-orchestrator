@@ -1,3 +1,4 @@
+import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
@@ -277,8 +278,10 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
 }
 
 export function NonEpicSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
+  const enabled = useFeature("nonEpic");
   const { data } = useNonEpic();
   const quick = (data?.tickets ?? []).filter((t) => !t.hidden && !t.started && t.triage.effort === "quick").length;
+  if (!enabled) return null;
   return (
     <SidebarRow
       icon="ListTodo"

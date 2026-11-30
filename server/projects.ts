@@ -1,7 +1,8 @@
+import { reposDir, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { REPOS_DIR, worktreesAllowed } from "./config";
+
 import { run, tryRun } from "./exec";
 
 /** Root of the local Paseo project for a GitHub repo ("owner/name"), or null. */
@@ -18,17 +19,17 @@ export async function worktreeRepoRoot(paseo: PaseoApi, nameWithOwner: string): 
   return localRepoRoot(paseo, nameWithOwner);
 }
 
-/** An existing clone of the repo under REPOS_DIR (matched by its origin remote), or null. */
+/** An existing clone of the repo under reposDir() (matched by its origin remote), or null. */
 export async function findLocalClone(nameWithOwner: string): Promise<string | null> {
   let names: string[];
   try {
-    names = await readdir(REPOS_DIR);
+    names = await readdir(reposDir());
   } catch {
     return null;
   }
   const wanted = nameWithOwner.toLowerCase();
   for (const name of names) {
-    const dir = join(REPOS_DIR, name);
+    const dir = join(reposDir(), name);
     const remote = (await tryRun("git", ["remote", "get-url", "origin"], dir))?.trim().toLowerCase();
     if (!remote) continue;
     const match = /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(remote);
@@ -37,13 +38,13 @@ export async function findLocalClone(nameWithOwner: string): Promise<string | nu
   return null;
 }
 
-/** Registers the repo as a Paseo project, cloning it into REPOS_DIR first if needed. Returns its root. */
+/** Registers the repo as a Paseo project, cloning it into reposDir() first if needed. Returns its root. */
 export async function addRepoToPaseo(paseo: PaseoApi, nameWithOwner: string): Promise<string> {
   const existing = await localRepoRoot(paseo, nameWithOwner);
   if (existing) return existing;
   let dir = await findLocalClone(nameWithOwner);
   if (!dir) {
-    dir = join(REPOS_DIR, nameWithOwner.split("/")[1]);
+    dir = join(reposDir(), nameWithOwner.split("/")[1]);
     await run("gh", ["repo", "clone", nameWithOwner, dir]);
   }
   await paseo.workspaces.open(dir);

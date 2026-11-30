@@ -6,8 +6,6 @@ export const PLUGIN_ID = "paseo-orchestrator";
 export const META = "orchestrator";
 
 /** Profile names configured in Settings → host → Agents → Agent profiles. */
-export const IMPLEMENTER_PROFILE = "Implementer";
-export const REVIEWER_PROFILE = "Reviewer";
 
 /** Automated review rounds before the loop stops and waits for a human. */
 export const MAX_REVIEW_ROUNDS = 2;
@@ -46,18 +44,7 @@ export function isBotAuthor(login: string, type?: string): boolean {
   return /\[bot\]$/i.test(login) || /bot$/i.test(login) || /^svc-/i.test(login);
 }
 
-/**
- * Repos too large for worktrees ("owner/name", case-insensitive). Requested reviews run diff-only,
- * and babysitting is refused.
- */
-export const NO_WORKTREE_REPOS = ["your-org/your-repo"];
 
-export function worktreesAllowed(nameWithOwner: string): boolean {
-  return !NO_WORKTREE_REPOS.some((r) => r.toLowerCase() === nameWithOwner.toLowerCase());
-}
-
-/** Where your git clones live; scanned for existing clones and used for new ones. */
-export const REPOS_DIR = join(homedir(), "Documents", "repositories");
 
 /** Jira (Data Center). The PAT lives in the macOS Keychain under this service name. */
 export const JIRA_BASE = "https://jira.mongodb.org";
@@ -103,11 +90,7 @@ export const ONCALL = {
   safeBuckets: ["safe", "easy"],
 };
 
-export const RESEARCHER_PROFILE = "Researcher";
-export const PLANNER_PROFILE = "Planner";
 
-/** Where reviewers for repos without a local clone run. */
-export const FALLBACK_REVIEW_CWD = join(homedir(), "Documents", "ai-workspace");
 
 export const STATE_DIR = join(homedir(), ".paseo", PLUGIN_ID);
 export const STATE_FILE = join(STATE_DIR, "state.json");
