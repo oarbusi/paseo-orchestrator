@@ -210,6 +210,83 @@ export function section(title: string): DashboardSection | undefined {
   return dashboardCache?.sections[title];
 }
 
+// ---------- live overlay on the published dashboard ----------
+// The dashboard is published Mon/Wed/Fri; each sync re-checks its items on GitHub so things that
+// were merged, closed or fixed since then disappear, and CI reflects the current state.
+
+interface LiveState {
+  prs: Map<string, { state: string; ci: string }>;
+  issues: Map<string, string>;
+  /** Open Dependabot advisory ids per full repo name; missing repo = unknown (keep rows). */
+  openAlerts: Map<string, Set<string>>;
+  /** Short display name (TF, SDK, …) → owner/name, from the team config. */
+  repoByDisplay: Map<string, string>;
+}
+
+let live: LiveState = { prs: new Map(), issues: new Map(), openAlerts: new Map(), repoByDisplay: new Map() };
+
+const CI_LABEL: Record<string, string> = { SUCCESS: "Passing", FAILURE: "Failing", PENDING: "Pending", NONE: "Unknown" };
+
+async function refreshLiveState(): Promise<void> {
+  const next: LiveState = { prs: new Map(), issues: new Map(), openAlerts: new Map(), repoByDisplay: new Map() };
+  const config = JSON.parse(await teamFile(ONCALL.teamConfigPath).catch(() => "{}")) as { repositories?: Array<{ name: string; display: string }> };
+  for (const r of config.repositories ?? []) next.repoByDisplay.set(r.display, r.name);
+
+  const prUrls = rawBotPrRows().map((r) => r.url);
+  const issueUrls = (section("Triage queue")?.tables[0]?.rows ?? []).map((r) => r["GitHub issue"]?.url).filter((u): u is string => !!u);
+  await Promise.all([
+    ...prUrls.map(async (url) => {
+      const status = await prStatus({ url });
+      if (status) next.prs.set(url, { state: status.state, ci: CI_LABEL[status.ci] ?? status.ci });
+    }),
+    ...issueUrls.map(async (url) => {
+      const out = await tryRun("gh", ["issue", "view", url, "--json", "state", "--jq", ".state"]);
+      if (out?.trim()) next.issues.set(url, out.trim());
+    }),
+    ...[...new Set((section("Security alerts")?.tables[0]?.rows ?? []).filter((r) => /dependabot/i.test(r.Scope?.text ?? "")).map((r) => next.repoByDisplay.get(r.Repo?.text ?? "")).filter((n): n is string => !!n))].map(
+      async (repo) => {
+        const out = await tryRun("gh", ["api", `repos/${repo}/dependabot/alerts?state=open&per_page=100`, "--paginate", "--jq", ".[].security_advisory.ghsa_id"]);
+        if (out !== null) next.openAlerts.set(repo, new Set(out.split("\n").map((l) => l.trim()).filter(Boolean)));
+      },
+    ),
+  ]);
+  live = next;
+}
+
+/** Items the dashboard lists that are resolved on GitHub now. */
+export function resolvedSincePublished(): { prs: number; issues: number; alerts: number } {
+  return {
+    prs: rawBotPrRows().filter((r) => isGone(live.prs.get(r.url)?.state)).length,
+    issues: (section("Triage queue")?.tables[0]?.rows ?? []).filter((r) => live.issues.get(r["GitHub issue"]?.url ?? "") === "CLOSED").length,
+    alerts: (section("Security alerts")?.tables[0]?.rows ?? []).filter((r) => !alertStillOpen(r)).length,
+  };
+}
+
+function isGone(state: string | undefined): boolean {
+  return state === "MERGED" || state === "CLOSED";
+}
+
+export function issueStillOpen(url: string): boolean {
+  return live.issues.get(url) !== "CLOSED";
+}
+
+export function alertStillOpen(row: Record<string, { text: string; url: string | null }>): boolean {
+  if (!/dependabot/i.test(row.Scope?.text ?? "")) return true;
+  const repo = live.repoByDisplay.get(row.Repo?.text ?? "");
+  const open = repo ? live.openAlerts.get(repo) : undefined;
+  return open === undefined ? true : open.has(row.Rule?.text ?? "");
+}
+
+/** Bot PRs as published (no live overlay). */
+function rawBotPrRows() {
+  const bot = section("Open PRs")?.subsections.find((s) => s.title === "Bot PRs");
+  return (bot?.tables[0]?.rows ?? []).map((r) => ({
+    url: r.PR?.url ?? "",
+    label: r.PR?.text ?? "",
+  })).filter((r) => r.url);
+}
+
+/** Bot PRs still open on GitHub, with live CI. */
 export function botPrRows() {
   const bot = section("Open PRs")?.subsections.find((s) => s.title === "Bot PRs");
   return (bot?.tables[0]?.rows ?? []).map((r) => ({
@@ -217,11 +294,11 @@ export function botPrRows() {
     label: r.PR?.text ?? "",
     title: r.Title?.text ?? "",
     opened: r.Opened?.text ?? "",
-    ci: r.CI?.text ?? "",
+    ci: live.prs.get(r.PR?.url ?? "")?.ci ?? r.CI?.text ?? "",
     size: r.Size?.text ?? "",
     bucket: r.Bucket?.text ?? "",
     notes: r.Notes?.text ?? "",
-  })).filter((r) => r.url);
+  })).filter((r) => r.url && !isGone(live.prs.get(r.url)?.state));
 }
 
 export function isSafeBotPr(row: { bucket: string; ci: string }): boolean {
@@ -230,11 +307,12 @@ export function isSafeBotPr(row: { bucket: string; ci: string }): boolean {
 
 async function syncDashboard(paseo: PaseoApi, autoJobs: boolean): Promise<void> {
   dashboardCache = await fetchDashboard();
+  await refreshLiveState().catch((e) => console.error("[oncall] live state:", e));
   await updateState((s) => {
     s.oncall.dashboard = { fetchedAt: dashboardCache!.fetchedAt, updated: dashboardCache!.updated, sha: dashboardCache!.sha };
   });
-  // Linked GitHub issues: skip the ones the team is already handling; triage the rest once.
-  const rows = section("Triage queue")?.tables[0]?.rows ?? [];
+  // Linked GitHub issues: skip closed ones and those the team is already handling; triage the rest once.
+  const rows = (section("Triage queue")?.tables[0]?.rows ?? []).filter((r) => issueStillOpen(r["GitHub issue"]?.url ?? ""));
   const handled = await Promise.all(
     rows.map(async (r) => [r["GitHub issue"]?.url ?? "", await issueHandledReason(r).catch(() => null)] as const),
   );

@@ -1,7 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { ONCALL } from "../config";
 import { loadState, type OncallJob } from "../state";
-import { botPrRows, cachedDashboard, isSafeBotPr, section, syncOncall } from "./core";
+import { alertStillOpen, botPrRows, cachedDashboard, isSafeBotPr, issueStillOpen, resolvedSincePublished, section, syncOncall } from "./core";
 import { mondayOf, oncallStatus } from "./schedule";
 
 function jobView(job: OncallJob | undefined) {
@@ -32,7 +32,7 @@ export async function oncallView(paseo: PaseoApi) {
     .filter((i) => i.active)
     .map((i) => ({ ...i, job: jobView(jobs[`help:${i.key}`]) }));
 
-  const issues = (section("Triage queue")?.tables[0]?.rows ?? []).map((r) => ({
+  const issues = (section("Triage queue")?.tables[0]?.rows ?? []).filter((r) => issueStillOpen(r["GitHub issue"]?.url ?? "")).map((r) => ({
     url: r["GitHub issue"]?.url ?? "",
     label: r["GitHub issue"]?.text ?? "",
     tickets: (r.Tickets?.links ?? []).map((l) => ({ key: l.text, url: l.url })),
@@ -44,7 +44,7 @@ export async function oncallView(paseo: PaseoApi) {
 
   const botPrs = botPrRows().map((r) => ({ ...r, safe: isSafeBotPr(r), job: jobView(jobs[`pr:${r.url}`]) }));
 
-  const security = (section("Security alerts")?.tables[0]?.rows ?? []).map((r) => {
+  const security = (section("Security alerts")?.tables[0]?.rows ?? []).filter((r) => alertStillOpen(r)).map((r) => {
     const key = `${r.Repo?.text}:${r.Rule?.text}`;
     return {
       key,
@@ -82,6 +82,7 @@ export async function oncallView(paseo: PaseoApi) {
     helpError: oncall.help.error ?? null,
     dashboard: oncall.dashboard ?? null,
     startHere: section("Start here")?.summary ?? null,
+    resolvedSincePublished: resolvedSincePublished(),
     help,
     issues,
     botPrs,
