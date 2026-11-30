@@ -155,7 +155,11 @@ async function onReviewerDone(
     message = limitMessage(review);
     await notify("Implementer needs you", `${snapshot?.agent.title ?? meta.implementerId}: review still requests changes after ${MAX_REVIEW_ROUNDS} rounds.`);
   }
-  await implRef.setMetadata(toJson({ ...implMeta, stage }));
+  // An approval closes this change set: reset the round counter so later changes on the same
+  // branch get a fresh review budget instead of being stuck at the round limit.
+  await implRef.setMetadata(
+    toJson({ ...implMeta, stage, rounds: stage === "approved" ? 0 : implMeta.rounds }),
+  );
   await sendToAgent(paseo, meta.implementerId, message);
   await paseo.agents.ref(reviewer.id).archive();
   console.log(`[review-loop] implementer ${meta.implementerId} → ${stage}`);
@@ -252,6 +256,17 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         const stage = meta.stage ?? "implementing";
         if (stage === "approved") {
           await trackImplementerPr(paseo, event.agent);
+          // Approved work can keep moving on the same branch (follow-up fixes, new commits).
+          // If the diff changed since the approval it is unreviewed: re-enter the loop instead
+          // of leaving the agent "approved" forever, so the new work cannot sit untracked.
+          if ((meta.rounds ?? 0) < MAX_REVIEW_ROUNDS) {
+            const diff = await collectWorkDiff(event.agent.cwd);
+            if (diff && diff.fingerprint !== meta.lastFingerprint) {
+              const nextMeta: ImplementerMeta = { ...meta, stage: "implementing", lastFingerprint: undefined };
+              await paseo.agents.ref(event.agent.id).setMetadata(toJson(nextMeta));
+              await startLoopReview(paseo, event.agent, nextMeta);
+            }
+          }
           return;
         }
         if (stage !== "implementing") return;
