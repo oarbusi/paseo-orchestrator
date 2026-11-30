@@ -236,6 +236,8 @@ export const oncallViewRpc = defineRpc({
     helpError: z.string().nullable(),
     dashboard: z.object({ fetchedAt: z.string(), updated: z.string().nullable(), sha: z.string().nullable(), error: z.string().optional() }).nullable(),
     startHere: z.string().nullable(),
+    /** Dashboard items hidden because GitHub shows them merged/closed/fixed since publication. */
+    resolvedSincePublished: z.object({ prs: z.number(), issues: z.number(), alerts: z.number() }),
     help: z.array(
       z.object({
         key: z.string(),

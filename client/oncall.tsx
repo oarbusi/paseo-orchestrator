@@ -246,6 +246,19 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           </View>
         ))}
         {data.startHere ? <Markdown>{`**Start here:** ${data.startHere}`}</Markdown> : null}
+        {data.resolvedSincePublished.prs + data.resolvedSincePublished.issues + data.resolvedSincePublished.alerts > 0 ? (
+          <Text style={muted}>
+            Hidden since the dashboard was published (resolved on GitHub):{" "}
+            {[
+              data.resolvedSincePublished.prs ? `${data.resolvedSincePublished.prs} merged/closed bot PR(s)` : "",
+              data.resolvedSincePublished.issues ? `${data.resolvedSincePublished.issues} closed issue(s)` : "",
+              data.resolvedSincePublished.alerts ? `${data.resolvedSincePublished.alerts} fixed alert(s)` : "",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+            .
+          </Text>
+        ) : null}
       </Card>
 
       {/* HELP */}
