@@ -259,6 +259,8 @@ export const oncallViewRpc = defineRpc({
         tickets: z.array(z.object({ key: z.string(), url: z.string() })),
         status: z.string(),
         description: z.string(),
+        /** Set when the team is already handling it (assigned, blocked, in progress, or a teammate replied last). */
+        handledReason: z.string().nullable(),
         job: oncallJob,
       }),
     ),

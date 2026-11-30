@@ -97,6 +97,8 @@ export const ONCALL = {
   dashboardPath: "oncall/generated/dashboard.md",
   triagePolicyPath: "oncall/skills/oncall-triage/references/triage-policy.md",
   dependencySkillPath: "oncall/skills/oncall-dependency-prs/SKILL.md",
+  /** Team members' GitHub logins and bot logins. */
+  teamConfigPath: "oncall/config.json",
   /** Bot PR buckets that may be approved and merged in one click when CI passes. */
   safeBuckets: ["safe", "easy"],
 };

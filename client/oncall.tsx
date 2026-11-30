@@ -314,9 +314,12 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
       <SectionTitle theme={theme} title={`Linked GitHub issues (${data.issues.length})`} />
       {data.issues.map((i) => {
         const id = `issue:${i.url}`;
-        const chip = jobChip(i.job, theme, "Not triaged");
+        const handled = Boolean(i.handledReason);
+        const chip = handled ? { label: "Handled by team", color: theme.colors.foregroundMuted } : jobChip(i.job, theme, "Not triaged");
+        const showDraft = !handled && i.job?.triage?.reply && !i.job.posted;
         return (
-          <Card key={i.url} theme={theme} compact={layout.compact} accent={i.job?.triage?.reply && !i.job.posted ? theme.colors.statusWarning : undefined}>
+          <Card key={i.url} theme={theme} compact={layout.compact} accent={showDraft ? theme.colors.statusWarning : undefined}>
+            <View style={{ gap: 8, opacity: handled ? 0.7 : 1 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={muted}>
@@ -326,9 +329,14 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
-            {renderTriage(id, i.job, "github")}
+            {handled ? (
+              <Text style={body}>Already handled: {i.handledReason}. No reply needed from you unless you want to step in.</Text>
+            ) : (
+              renderTriage(id, i.job, "github")
+            )}
+            </View>
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {i.job?.triage?.reply && !i.job.posted ? (
+              {showDraft ? (
                 <Button
                   theme={theme}
                   primary
@@ -336,13 +344,17 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
                   onPress={() => void act(`post:${id}`, () => calls.post({ jobId: id, body: drafts[id] ?? i.job!.triage!.reply!.body }))}
                 />
               ) : null}
-              {i.job?.triage?.fixable && !i.job.fix ? (
+              {!handled && i.job?.triage?.fixable && !i.job.fix ? (
                 <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
               ) : null}
               {renderAgentButton(i.job)}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(i.url)} />
               {i.job?.state !== "running" ? (
-                <Button theme={theme} label={i.job ? "Re-triage" : "Triage"} onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "issue-triage", target: i.url }))} />
+                <Button
+                  theme={theme}
+                  label={handled ? "Triage anyway" : i.job ? "Re-triage" : "Triage"}
+                  onPress={() => void act(`re:${id}`, () => calls.runJob({ kind: "issue-triage", target: i.url }))}
+                />
               ) : null}
             </View>
           </Card>
@@ -492,7 +504,7 @@ export function OncallSidebarItem({ currentScreen, openScreen, theme }: PluginSi
   const active = data?.status === "on-call" || data?.status === "covering";
   const pending = data
     ? data.help.filter((t) => t.job?.triage?.reply && !t.job.posted).length +
-      data.issues.filter((i) => i.job?.triage?.reply && !i.job.posted).length +
+      data.issues.filter((i) => !i.handledReason && i.job?.triage?.reply && !i.job.posted).length +
       data.botPrs.filter((p) => p.safe && !p.job?.merged).length
     : 0;
   return (
