@@ -41,10 +41,10 @@ The loop is **off by default** (Settings → Review loop). With it off, plugin-s
 Requirements: Paseo 0.17.4+, macOS (Keychain and notifications), `gh` and `jq` on the daemon host, plugins enabled on your daemon (Settings → Plugins).
 
 ```bash
-paseo plugin install github:skills-repo:oriol/paseo-orchestrator
+paseo plugin install github:oarbusi/paseo-orchestrator
 ```
 
-Update later with `paseo plugin update paseo-orchestrator`.
+The repo is private: ask for access first. Paseo clones it with your own git credentials. Update later with `paseo plugin update paseo-orchestrator`.
 
 ### Setup
 
