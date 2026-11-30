@@ -38,6 +38,7 @@ export async function oncallView(paseo: PaseoApi) {
     tickets: (r.Tickets?.links ?? []).map((l) => ({ key: l.text, url: l.url })),
     status: r["Ticket status"]?.text ?? "",
     description: r.Description?.text ?? "",
+    handledReason: oncall.issueHandled?.[r["GitHub issue"]?.url ?? ""]?.reason ?? null,
     job: jobView(jobs[`issue:${r["GitHub issue"]?.url}`]),
   })).filter((r) => r.url);
 

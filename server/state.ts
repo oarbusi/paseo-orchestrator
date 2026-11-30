@@ -172,6 +172,8 @@ export interface OncallState {
   duties: Record<string, Record<string, boolean>>;
   /** What happened, for the weekly summary. */
   activity: Array<{ at: string; text: string }>;
+  /** Linked GitHub issues the team is already handling (reason), refreshed on each dashboard sync. */
+  issueHandled?: Record<string, { reason: string | null; at: string }>;
 }
 
 export interface PollerState {

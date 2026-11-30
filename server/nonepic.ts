@@ -13,6 +13,7 @@ import {
 } from "./config";
 import { tryRun } from "./exec";
 import { rollupCi } from "./github";
+import { extractJsonObject } from "./json";
 import { assignToMe, getTicket, topColumnTickets, transitionTo, type JiraTicket } from "./jira";
 import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile, providerString } from "./profiles";
@@ -236,11 +237,7 @@ export async function retriage(paseo: PaseoApi, key: string): Promise<{ started:
 const EFFORTS: Effort[] = ["quick", "medium", "needs-detail", "non-coding"];
 
 export function parseTriage(text: string): Partial<TicketTriage> {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text;
-  const start = fenced.indexOf("{");
-  const end = fenced.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("Triage agent did not return JSON.");
-  const raw = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+  const raw = extractJsonObject(text, "effort");
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   const effort = EFFORTS.includes(raw.effort as Effort) ? (raw.effort as Effort) : "needs-detail";
   const confidence = ["low", "medium", "high"].includes(raw.confidence as string) ? (raw.confidence as TicketTriage["confidence"]) : "low";

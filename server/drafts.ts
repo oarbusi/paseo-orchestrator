@@ -1,4 +1,5 @@
 import type { PaseoApi } from "@getpaseo/client";
+import { extractJsonObject } from "./json";
 import { createPendingReview, prDiff, prStatus, type DraftComment } from "./github";
 import { notify } from "./notify";
 import { draftReviewPrompt } from "./prompts";
@@ -8,11 +9,7 @@ import { loadState, updateEntry } from "./state";
 const DRAFT_TIMEOUT_MS = 5 * 60 * 1000;
 
 function parseDraft(text: string): { summary: string; comments: DraftComment[] } {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text;
-  const start = fenced.indexOf("{");
-  const end = fenced.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("Reviewer did not return JSON.");
-  const parsed = JSON.parse(fenced.slice(start, end + 1)) as { summary?: unknown; comments?: unknown };
+  const parsed = extractJsonObject(text, "comments") as { summary?: unknown; comments?: unknown };
   const comments = Array.isArray(parsed.comments)
     ? parsed.comments
         .filter(

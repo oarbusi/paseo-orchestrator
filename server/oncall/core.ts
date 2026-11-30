@@ -15,6 +15,7 @@ import {
   boardTickets,
   columnStatusIds,
   getTicket,
+  myself,
   quickFilterJql,
   remoteLinks,
   type JiraTicket,
@@ -24,6 +25,7 @@ import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { addRepoToPaseo } from "../projects";
 import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallTriage } from "../state";
+import { extractJsonObject } from "../json";
 import { fetchDashboard, teamFile, type Dashboard, type DashboardSection } from "./dashboard";
 import {
   botPrPrompt,
@@ -80,11 +82,7 @@ async function launchJob(
 }
 
 function parseTriage(text: string): OncallTriage {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```(?![\s\S]*```)/.exec(text)?.[1] ?? text;
-  const start = fenced.indexOf("{");
-  const end = fenced.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error("Triage agent did not return JSON.");
-  const raw = JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+  const raw = extractJsonObject(text, "summary");
   const str = (v: unknown) => (typeof v === "string" ? v : "");
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   const reply = raw.reply as Record<string, unknown> | null | undefined;
@@ -239,15 +237,23 @@ async function syncDashboard(paseo: PaseoApi, autoJobs: boolean): Promise<void> 
   await updateState((s) => {
     s.oncall.dashboard = { fetchedAt: dashboardCache!.fetchedAt, updated: dashboardCache!.updated, sha: dashboardCache!.sha };
   });
+  // Linked GitHub issues: skip the ones the team is already handling; triage the rest once.
+  const rows = section("Triage queue")?.tables[0]?.rows ?? [];
+  const handled = await Promise.all(
+    rows.map(async (r) => [r["GitHub issue"]?.url ?? "", await issueHandledReason(r).catch(() => null)] as const),
+  );
+  await updateState((s) => {
+    s.oncall.issueHandled = Object.fromEntries(handled.filter(([u]) => u).map(([u, reason]) => [u, { reason, at: new Date().toISOString() }]));
+  });
   if (!autoJobs) return;
   const state = await loadState();
   const jobs = state.oncall.jobs;
   const policy = await teamFile(ONCALL.triagePolicyPath);
 
-  // Linked GitHub issues: triage once per issue (Re-triage re-runs it).
-  for (const r of section("Triage queue")?.tables[0]?.rows ?? []) {
+  const handledMap = new Map(handled);
+  for (const r of rows) {
     const url = r["GitHub issue"]?.url;
-    if (!url || jobs[`issue:${url}`]) continue;
+    if (!url || jobs[`issue:${url}`] || handledMap.get(url)) continue;
     const tickets = (r.Tickets?.links ?? []).map((l) => l.text);
     await launchJob(paseo, {
       id: `issue:${url}`,
@@ -289,6 +295,52 @@ async function syncDashboard(paseo: PaseoApi, autoJobs: boolean): Promise<void> 
       prompt: testInvestigationPrompt({ runUrl, date: r.Date?.text ?? "", summary: r.Summary?.text ?? "" }),
     }).catch((e) => console.error(`[oncall] test ${runUrl}:`, e));
   }
+}
+
+// ---------- "already handled" detection for linked GitHub issues ----------
+
+let teamCache: { at: number; members: Set<string>; bots: Set<string> } | null = null;
+
+async function teamLogins(): Promise<{ members: Set<string>; bots: Set<string> }> {
+  if (teamCache && Date.now() - teamCache.at < 60 * 60 * 1000) return teamCache;
+  const config = JSON.parse(await teamFile(ONCALL.teamConfigPath)) as {
+    members?: Array<{ github_login?: string }>;
+    bot_logins?: string[];
+  };
+  teamCache = {
+    at: Date.now(),
+    members: new Set((config.members ?? []).map((m) => (m.github_login ?? "").toLowerCase()).filter(Boolean)),
+    bots: new Set((config.bot_logins ?? []).map((b) => b.toLowerCase())),
+  };
+  return teamCache;
+}
+
+/**
+ * Why an issue needs no reply from the on-call right now, or null:
+ * a linked ticket is assigned to someone else or has moved past "new" (In Progress, Blocked,
+ * Waiting for Reporter, Resolved…), or a team member wrote the last human comment on GitHub.
+ */
+async function issueHandledReason(row: Record<string, { text: string; url: string | null; links: Array<{ text: string; url: string }> }>): Promise<string | null> {
+  const url = row["GitHub issue"]?.url;
+  if (!url) return null;
+  const me = await myself().catch(() => null);
+  const ownAccounts = new Set([me?.name, ONCALL.teamAssignee].filter(Boolean) as string[]);
+  for (const key of (row.Tickets?.links ?? []).map((l) => l.text)) {
+    const ticket = await getTicket(key).catch(() => null);
+    if (!ticket) continue;
+    if (ticket.assigneeName && !ownAccounts.has(ticket.assigneeName)) return `${key} is assigned to ${ticket.assignee}`;
+    if (ticket.statusCategory && ticket.statusCategory !== "new") return `${key} is ${ticket.status}`;
+  }
+  const { members, bots } = await teamLogins();
+  const out = await tryRun("gh", ["issue", "view", url, "--json", "author,comments"]);
+  if (out) {
+    const issue = JSON.parse(out) as { author?: { login: string }; comments: Array<{ author?: { login: string } }> };
+    const isBot = (login: string) => bots.has(login.toLowerCase()) || /\[bot\]$|bot$|^svc-/i.test(login);
+    const lastHuman = [...issue.comments].reverse().find((c) => c.author?.login && !isBot(c.author.login));
+    const login = lastHuman?.author?.login;
+    if (login && members.has(login.toLowerCase()) && login !== issue.author?.login) return `@${login} (team) replied last on GitHub`;
+  }
+  return null;
 }
 
 // ---------- sync loop ----------
