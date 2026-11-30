@@ -1,6 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { extractJsonObject } from "./json";
-import { createPendingReview, prDiff, prStatus, type DraftComment } from "./github";
+import { syncReviewWorktree } from "./poller";
+import { commentableRanges, createPendingReview, prDiff, prStatus, type DraftComment } from "./github";
 import { notify } from "./notify";
 import { draftReviewPrompt } from "./prompts";
 import { finalAssistantText } from "./review-loop";
@@ -32,18 +33,29 @@ async function runDraft(
   const [repo, num] = key.split("#");
   try {
     const ref = paseo.agents.ref(agentId);
-    await ref.run(draftReviewPrompt(), { timeoutMs: DRAFT_TIMEOUT_MS });
+    // Give the reviewer the current head and the exact commentable ranges so comments land inline.
+    const current = await prStatus({ url });
+    if (!current) throw new Error("Could not read the PR from GitHub.");
+    const diff = await prDiff(url);
+    const entry = (await loadState()).reviewed[key];
+    const snapshot = await ref.refresh().catch(() => null);
+    const synced = snapshot?.agent.cwd && entry?.headSha !== current.headSha ? await syncReviewWorktree(snapshot.agent.cwd, Number(num)) : false;
+    await ref.run(
+      draftReviewPrompt({ headSha: current.headSha, reviewedSha: entry?.headSha ?? null, synced, ranges: commentableRanges(diff) }),
+      { timeoutMs: DRAFT_TIMEOUT_MS },
+    );
     const draft = parseDraft(await finalAssistantText(paseo, agentId, null));
     if (!draft.summary && draft.comments.length === 0) throw new Error("Reviewer had nothing worth posting.");
     const status = await prStatus({ url });
     if (!status) throw new Error("Could not read the PR from GitHub.");
+    if (status.headSha !== current.headSha) throw new Error("The PR got new commits while drafting; try again.");
     const result = await createPendingReview({
       repo,
       number: Number(num),
       headSha: status.headSha,
       summary: draft.summary,
       comments: draft.comments,
-      diff: await prDiff(url),
+      diff,
       previousSummary,
       replaceBody: legacyDraft,
     });

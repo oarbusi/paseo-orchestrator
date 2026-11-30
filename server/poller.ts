@@ -118,7 +118,7 @@ export async function startRequestedReview(
 }
 
 /** Fast-forwards a plugin-owned review worktree to the PR head, if it is clean. */
-async function syncReviewWorktree(cwd: string, number: number): Promise<boolean> {
+export async function syncReviewWorktree(cwd: string, number: number): Promise<boolean> {
   if (!cwd.startsWith(PASEO_WORKTREES)) return false;
   const dirty = await tryRun("git", ["status", "--porcelain"], cwd);
   if (dirty === null || dirty.trim()) return false;

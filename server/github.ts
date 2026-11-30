@@ -146,6 +146,26 @@ export async function compareDiff(repo: string, base: string, head: string): Pro
   return tryRun("gh", ["api", "-H", "Accept: application/vnd.github.diff", `repos/${repo}/compare/${base}...${head}`]);
 }
 
+/** Commentable lines per file as compact ranges, e.g. "32-41, 277-290". */
+export function commentableRanges(diff: string): Array<{ path: string; ranges: string }> {
+  return [...commentableLines(diff)].map(([path, set]) => {
+    const sorted = [...set].sort((a, b) => a - b);
+    const parts: string[] = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (const n of sorted.slice(1).concat([Number.NaN])) {
+      if (n === prev + 1) {
+        prev = n;
+        continue;
+      }
+      if (start !== undefined) parts.push(start === prev ? `${start}` : `${start}-${prev}`);
+      start = n;
+      prev = n;
+    }
+    return { path, ranges: parts.join(", ") };
+  }).filter((f) => f.ranges);
+}
+
 /** Lines of the new file version that appear in the diff, which GitHub accepts for inline comments. */
 export function commentableLines(diff: string): Map<string, Set<number>> {
   const result = new Map<string, Set<number>>();
@@ -215,8 +235,21 @@ export async function createPendingReview(input: {
   replaceBody?: boolean;
 }): Promise<{ url: string; inline: number; inBody: number; reused: boolean; body: string }> {
   const lines = commentableLines(input.diff);
-  const inline = input.comments.filter((c) => lines.get(c.path)?.has(c.line));
-  const extra = input.comments.filter((c) => !lines.get(c.path)?.has(c.line));
+  // Anchor each comment on a commentable line: exact, else the nearest within SNAP lines (noted in
+  // the body so nothing is misattributed); anything further away goes into the review summary.
+  const SNAP = 6;
+  const inline: DraftComment[] = [];
+  const extra: DraftComment[] = [];
+  for (const c of input.comments) {
+    const fileLines = lines.get(c.path);
+    if (fileLines?.has(c.line)) {
+      inline.push(c);
+      continue;
+    }
+    const nearest = fileLines ? [...fileLines].sort((a, b) => Math.abs(a - c.line) - Math.abs(b - c.line))[0] : undefined;
+    if (nearest !== undefined && Math.abs(nearest - c.line) <= SNAP) inline.push({ ...c, line: nearest, body: `(about line ${c.line}) ${c.body}` });
+    else extra.push(c);
+  }
   const body = [
     input.summary.trim(),
     ...(extra.length ? ["", ...extra.map((c) => `- \`${c.path}:${c.line}\`: ${c.body}`)] : []),

@@ -149,8 +149,19 @@ Reply in the same format as before: a short summary, numbered findings (severity
 ${diff}`;
 }
 
-export function draftReviewPrompt(): string {
+export function draftReviewPrompt(input: { headSha: string; reviewedSha: string | null; synced: boolean; ranges: Array<{ path: string; ranges: string }> }): string {
+  const moved = input.reviewedSha && input.reviewedSha !== input.headSha;
+  const headNote = moved
+    ? input.synced
+      ? `The PR moved since your review (${input.reviewedSha!.slice(0, 7)} → ${input.headSha.slice(0, 7)}); your working directory is now at the new head. Re-check each finding against the current code: drop ones that are fixed and use current line numbers.`
+      : `The PR moved since your review (${input.reviewedSha!.slice(0, 7)} → ${input.headSha.slice(0, 7)}). Check the current code with \`gh pr diff\` and use current line numbers; drop findings that are fixed.`
+    : "";
+  const rangeList = input.ranges.map((r) => `- ${r.path}: ${r.ranges}`).join("\n");
   return `The user wants to turn your latest review into a draft GitHub review that they will edit and submit themselves. Do not post anything.
+${headNote ? `\n${headNote}\n` : ""}
+GitHub only accepts inline comments on lines inside the PR diff. Commentable line numbers (new version of each file):
+${rangeList || "(none)"}
+Anchor every comment on a line in these ranges, the closest one to the code you mean. Findings about code outside the diff go into "summary" instead.
 
 Reply with only a JSON object in a \`\`\`json code block, no other text:
 {
