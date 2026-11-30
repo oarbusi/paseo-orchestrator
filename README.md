@@ -1,0 +1,110 @@
+# Paseo Orchestrator
+
+A [Paseo](https://paseo.sh) plugin that automates the review and PR work around coding agents, and the team's recurring queues: PR review requests, non-epic tickets, and the HELP on-call rota.
+
+The guiding rule: **agents prepare, you decide.** Agents triage, review, draft and fix in isolated worktrees. Anything that touches Jira or GitHub on your behalf (posting a reply, approving, merging) is a button you press, with two narrow, documented exceptions (see [Safety rules](#safety-rules)).
+
+## What it does
+
+### The implementer loop
+
+```mermaid
+flowchart LR
+  A[Implementer agent<br/>in a worktree] -->|turn ends with a diff| B[Reviewer agent<br/>fresh context, read-only]
+  B -->|findings| A
+  B -->|LGTM| C[Draft PR]
+  C --> D[Babysitting]
+  D -->|CI failed / new comments<br/>batched| A
+  D -->|green draft| E[Marked ready for review]
+  B -.->|2 rounds without LGTM| F[Waits for you]
+```
+
+- An **Implementer** agent works in its own git worktree on a branch named after the Jira key (e.g. `CLOUDP-12345`).
+- After each turn that changes the diff, a **Reviewer** agent with a fresh context reviews it (read-only). Findings go back to the implementer; after 2 rounds without LGTM it stops and waits for you.
+- On LGTM the implementer opens a **draft PR**. The plugin then watches the PR every 5 minutes with plain `gh` calls (no LLM) and wakes the implementer **once per batch**, 5 quiet minutes after the latest change: failing CI (only after the whole run finished), new unaddressed comments, or green checks on a draft.
+- Comment replies read `Fixed in <sha>: <how>` or give a short reason. Agents only **resolve threads started by bots**; threads from people get a reply and are left for the commenter.
+- After 3 pushes in a row without green CI, the implementer stops and you get a notification.
+
+The loop is **off by default** (Settings → Review loop). With it off, plugin-started implementers open their own draft PR once tests pass, and babysitting still applies.
+
+### Pages (sidebar)
+
+| Page | What it automates | What waits for you |
+|---|---|---|
+| **PR reviews** | Every 30 min, finds PRs where you (or your team) are requested and reviews the ones written by people, in a worktree. Re-reviews only the new commits when the author pushes. Archives reviewers and worktrees when the PR merges. Bot PRs where you are requested *personally* wait for your notes. | **Draft on GitHub** turns findings into a *pending* review (visible only to you) to edit and submit. |
+| **My PRs** | Lists your open PRs with CI state and unaddressed comments. | **Babysit** a PR opened outside the loop: its first turn is a plan you confirm. |
+| **Non-epic** | Pulls the top 10 Ready for Work non-epic tickets in board order and triages each (quick win / medium / needs detail / non-coding). Shows the PR, whether it is mergeable, and when the Jira ticket is closed. | **Start**: assigns the ticket to you, moves it to In Progress, starts an implementer (a planner first for "needs detail"). |
+| **On-call** | While you are on call (Mon–Fri 09:00–18:00, or a cover): triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips linked issues the team already handles. | Post replies (Jira / GitHub), **Start fix**, **Approve & merge** safe bot PRs, analyze security alerts, manual duties, weekly summary draft. |
+
+## Install
+
+Requirements: Paseo 0.17.4+, macOS (Keychain and notifications), `gh` and `jq` on the daemon host, plugins enabled on your daemon (Settings → Plugins).
+
+```bash
+paseo plugin install github:mongodb-labs/apix-ai:oriol/paseo-orchestrator
+```
+
+Update later with `paseo plugin update paseo-orchestrator`.
+
+### Setup
+
+1. **Agent profiles** (Settings → host → Agents → Agent profiles). Create four profiles; the names are configurable in the plugin settings:
+
+   | Profile | Suggested setup | Used for |
+   |---|---|---|
+   | Implementer | capable coding model, **auto** mode | writing code, PRs, babysitting |
+   | Reviewer | cheap model, **plan** mode | PR reviews and the loop's reviews |
+   | Researcher | cheap model, **plan** mode | triage and analysis |
+   | Planner | strongest model, high thinking | planning "needs detail" tickets |
+
+2. **GitHub**: `gh auth status` must show you logged in.
+3. **Jira** (Non-epic and On-call pages): create a Personal Access Token in Jira (profile → Personal Access Tokens) and store it in the Keychain. The command prompts for the token without echoing it:
+
+   ```bash
+   security add-generic-password -s paseo-jira -a "$USER" -w
+   ```
+
+4. **Plugin settings** (Settings → Plugins → Paseo Orchestrator → cog): turn features on or off, map your profile names, set where your clones live.
+
+## Settings
+
+| Setting | Default | Notes |
+|---|---|---|
+| PR reviews | on | |
+| Review loop | **off** | Opt in when you want implementers reviewed and babysat automatically. |
+| Loop for sessions I start with the Implementer profile | **off** | Off: only plugin-started agents (or ones labeled `role=implementer`) join the loop. |
+| Non-epic page | on | Acts only when you press Triage or Start. |
+| On-call page | on | Runs only while you mark yourself on call. |
+| macOS notifications | on | |
+| Profile names | Implementer / Reviewer / Researcher / Planner | |
+| Clones directory | `~/Documents/repositories` | Scanned for existing clones; repos added to Paseo are cloned here. |
+| Scratch directory | plugin data dir | Where agents without a checkout run. |
+| Repos without worktrees | `10gen/mms` | Too large for worktrees: diff-only reviews, no babysitting. |
+
+Team-wide values (board, quick filters, component → repo map, on-call hours, timings) live in [`server/config.ts`](server/config.ts).
+
+## Safety rules
+
+- Agents that review, triage or analyze are **read-only**: plan prompts are refused and only read-only `git` / `gh` commands are allowed (any `gh api` call that sends fields is blocked).
+- Nothing posts to Jira or GitHub without a click, except:
+  - the `apix-ai-triage` label after an on-call triage (same as the team workflow);
+  - babysitting replies on **your own** PRs (`Fixed in <sha>: <how>`), and resolving threads **started by bots** (a guard script refuses people's threads).
+- **Approve & merge** only works for bot PRs bucketed `safe`/`easy` with passing CI, re-checked live before approving.
+- Bot and chore PRs requested from your team are left for the HELP rota; PRs from people are reviewed automatically.
+- Branches are always the Jira key.
+
+## Cost
+
+Watching costs no tokens: the PR poller, babysitting watcher and pages use `gh` / Jira API calls only. Tokens are spent when an agent runs: a review or re-review, a triage, an implementer turn, a batched babysitting wake-up.
+
+## Develop
+
+```bash
+npm install
+npm run typecheck
+paseo plugin install "$PWD"        # from a local clone
+paseo plugin reload paseo-orchestrator
+paseo plugin logs paseo-orchestrator
+```
+
+State (reviews, triage results, on-call schedule) lives in `~/.paseo/paseo-orchestrator/state.json`; helper scripts are written to `~/.paseo/paseo-orchestrator/bin/`.
