@@ -227,6 +227,22 @@ const oncallJob = z
     posted: z.object({ url: z.string(), at: z.string() }).nullable(),
     fix: z.object({ agentId: z.string(), branch: z.string(), at: z.string() }).nullable(),
     merged: z.object({ at: z.string(), message: z.string() }).nullable(),
+    verdict: z
+      .object({
+        action: z.enum(["fix", "covered", "dismiss", "none", "wait"]),
+        kind: z.enum(["bump", "code"]).nullable(),
+        repo: z.string().nullable(),
+        summary: z.string(),
+        fix: z.string(),
+        coveredBy: z.string().nullable(),
+        alert: z.object({ type: z.enum(["dependabot", "code-scanning"]), number: z.number() }).nullable(),
+        dismissReason: z.string().nullable(),
+        dismissComment: z.string(),
+        risk: z.string(),
+        urgency: z.enum(["now", "this-week", "can-wait"]),
+      })
+      .nullable(),
+    dismissed: z.object({ at: z.string(), url: z.string() }).nullable(),
   })
   .nullable();
 export type OncallJobView = z.infer<typeof oncallJob>;
@@ -326,6 +342,16 @@ export const oncallRunJobRpc = defineRpc({
 });
 export const oncallPostReplyRpc = defineRpc({ name: "orchestrator.oncall.post-reply", input: z.object({ jobId: z.string(), body: z.string() }), output: okMessage });
 export const oncallStartFixRpc = defineRpc({ name: "orchestrator.oncall.start-fix", input: z.object({ jobId: z.string() }), output: okMessage });
+export const oncallSecurityFixRpc = defineRpc({
+  name: "orchestrator.oncall.security-fix",
+  input: z.object({ jobId: z.string(), mode: z.enum(["implement", "plan"]) }),
+  output: okMessage,
+});
+export const oncallDismissAlertRpc = defineRpc({
+  name: "orchestrator.oncall.dismiss-alert",
+  input: z.object({ jobId: z.string(), comment: z.string() }),
+  output: okMessage,
+});
 export const oncallMergeRpc = defineRpc({ name: "orchestrator.oncall.merge", input: z.object({ url: z.string() }), output: okMessage });
 export const oncallMergeAllRpc = defineRpc({ name: "orchestrator.oncall.merge-all", input: z.object({}), output: okMessage });
 export const oncallDutyRpc = defineRpc({ name: "orchestrator.oncall.duty", input: z.object({ index: z.string(), done: z.boolean() }), output: okMessage });

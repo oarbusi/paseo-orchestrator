@@ -108,7 +108,23 @@ Repo: ${input.repo} · Scope: ${input.scope} · Severity: ${input.severity}
 Rule: ${input.rule}${input.ruleUrl ? ` (${input.ruleUrl})` : ""}
 Description: ${input.description}
 
-Find the affected dependency and where it comes from (direct or transitive), whether an open Dependabot PR already fixes it, and the minimal safe upgrade. Reply in Markdown with the affected path, the fix (exact version bump or command), risk, and whether it can wait.`;
+Identify the real repo (owner/name) and the open alert's number (\`gh api "repos/<owner>/<name>/dependabot/alerts?state=open"\` or \`.../code-scanning/alerts?state=open\`). Find the affected dependency or code and where it comes from (direct or transitive, runtime or dev/test only), whether an open PR (Dependabot or other) already fixes it, and the minimal safe fix. Judge whether the vulnerable code is actually reachable here.
+
+Reply in Markdown with the affected path, the fix (exact version bump or command), risk, and whether it can wait. Then end with only a JSON object in a \`\`\`json code block:
+{
+  "action": "fix" | "covered" | "dismiss" | "none" | "wait",
+  "kind": "bump" | "code" | null,
+  "repo": "owner/name",
+  "summary": "one sentence for the on-call engineer",
+  "fix": "for fix: the exact change, e.g. 'bump cross-spawn 7.0.3 → 7.0.6 in package-lock.json via npm update cross-spawn'; else empty",
+  "coveredBy": "URL of the open PR that fixes it, or null",
+  "alert": { "type": "dependabot" | "code-scanning", "number": <alert number> } or null,
+  "dismissReason": for dependabot one of "not_used" | "inaccurate" | "tolerable_risk" | "no_bandwidth"; for code-scanning one of "false positive" | "won't fix" | "used in tests"; else null,
+  "dismissComment": "for dismiss: one or two sentences of evidence, written for the team; else empty",
+  "risk": "low | medium | high, with a short reason",
+  "urgency": "now" | "this-week" | "can-wait"
+}
+Use "fix" when a change in our repo resolves it (kind "bump" for dependency updates, "code" for code changes such as workflow permissions); "covered" when an open PR already does it; "dismiss" only when you have concrete evidence the alert does not apply (e.g. the vulnerable function is never used, dev-only tooling not exposed to input); "none" when the alert is already fixed or closed; "wait" when no patched version exists yet.`;
 }
 
 export function weeklySummaryPrompt(input: { week: string; activity: string[]; queue: string }): string {

@@ -14,6 +14,8 @@ import {
   oncallPostReplyRpc,
   oncallRunJobRpc,
   oncallStartFixRpc,
+  oncallSecurityFixRpc,
+  oncallDismissAlertRpc,
   oncallSyncRpc,
   oncallUncoverRpc,
   oncallUnpickRpc,
@@ -68,6 +70,26 @@ function SectionTitle({ theme, title, right }: { theme: Theme; title: string; ri
   );
 }
 
+/** Chip for a security alert: what the analysis says to do, or what you already did. */
+function securityChip(job: OncallJobView, theme: Theme): { label: string; color: string } {
+  const v = job?.verdict;
+  if (!job || job.state !== "done" || !v) return jobChip(job, theme);
+  if (job.dismissed) return { label: "Dismissed", color: theme.colors.foregroundMuted };
+  if (job.fix) return { label: "Fix in progress", color: theme.colors.accent };
+  switch (v.action) {
+    case "fix":
+      return { label: v.kind === "bump" ? "Needs a bump" : "Needs a fix", color: v.urgency === "now" ? theme.colors.statusDanger : theme.colors.statusWarning };
+    case "covered":
+      return { label: "Covered by a PR", color: theme.colors.statusSuccess };
+    case "dismiss":
+      return { label: "Not exploitable", color: theme.colors.foregroundMuted };
+    case "wait":
+      return { label: "No patch yet", color: theme.colors.foregroundMuted };
+    default:
+      return { label: "No action", color: theme.colors.foregroundMuted };
+  }
+}
+
 function jobChip(job: OncallJobView, theme: Theme, idle = "Not analyzed"): { label: string; color: string } {
   if (!job) return { label: idle, color: theme.colors.foregroundMuted };
   if (job.merged) return { label: "Merged", color: "#8957e5" };
@@ -99,6 +121,8 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     runJob: useRpc(oncallRunJobRpc),
     post: useRpc(oncallPostReplyRpc),
     fix: useRpc(oncallStartFixRpc),
+    securityFix: useRpc(oncallSecurityFixRpc),
+    dismissAlert: useRpc(oncallDismissAlertRpc),
     merge: useRpc(oncallMergeRpc),
     mergeAll: useRpc(oncallMergeAllRpc),
     duty: useRpc(oncallDutyRpc),
@@ -150,13 +174,57 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           : { label: "Not on call", color: theme.colors.foregroundMuted };
   const safeCount = data.botPrs.filter((p) => p.safe && !p.job?.merged).length;
 
+  function renderVerdict(id: string, job: OncallJobView) {
+    const v = job?.verdict;
+    if (!job || job.state !== "done" || !v) return null;
+    const comment = drafts[id] ?? v.dismissComment;
+    return (
+      <View style={{ gap: 6 }}>
+        {v.summary ? <Text style={body}>{v.summary}</Text> : null}
+        <Text style={muted}>
+          {[v.repo, v.alert ? `${v.alert.type} alert #${v.alert.number}` : null, v.risk ? `risk: ${v.risk}` : null, `urgency: ${v.urgency.replace("-", " ")}`].filter(Boolean).join(" · ")}
+        </Text>
+        {v.action === "fix" && v.fix ? <Text style={body}>Fix: {v.fix}</Text> : null}
+        {v.action === "fix" && job.fix ? <Text style={muted}>Fix started {timeAgo(job.fix.at)} on branch {job.fix.branch}.</Text> : null}
+        {v.action === "dismiss" && v.alert && !job.dismissed ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ ...muted, fontWeight: "600" }}>
+              Dismiss on GitHub as "{v.dismissReason ?? "?"}" (visible to the team; edit the comment first)
+            </Text>
+            <TextInput
+              value={comment}
+              onChangeText={(t) => setDrafts((d) => ({ ...d, [id]: t }))}
+              multiline
+              style={{ ...inputStyle, minHeight: 64, textAlignVertical: "top" }}
+            />
+          </View>
+        ) : null}
+        {job.dismissed ? <Text style={muted}>Dismissed on GitHub {timeAgo(job.dismissed.at)}.</Text> : null}
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+          {v.action === "fix" && !job.fix ? (
+            <>
+              <Button theme={theme} primary={v.kind !== "code"} label={busy === `sfix:${id}` ? "Starting…" : "Start fix"} onPress={() => void act(`sfix:${id}`, () => calls.securityFix({ jobId: id, mode: "implement" }), true)} />
+              <Button theme={theme} primary={v.kind === "code"} label="Plan first" onPress={() => void act(`sfix:${id}`, () => calls.securityFix({ jobId: id, mode: "plan" }), true)} />
+            </>
+          ) : null}
+          {v.action === "covered" && v.coveredBy ? <Button theme={theme} primary label="Open the PR" onPress={() => void openExternalUrl(v.coveredBy!)} /> : null}
+          {v.action === "dismiss" && v.alert && v.dismissReason && !job.dismissed ? (
+            <Button theme={theme} primary label={busy === `dis:${id}` ? "Dismissing…" : "Dismiss on GitHub"} onPress={() => void act(`dis:${id}`, () => calls.dismissAlert({ jobId: id, comment }))} />
+          ) : null}
+          {job.dismissed ? <Button theme={theme} label="Alert on GitHub" onPress={() => void openExternalUrl(job.dismissed!.url)} /> : null}
+        </View>
+      </View>
+    );
+  }
+
   function renderAgentButton(job: OncallJobView) {
     const id = job?.fix?.agentId ?? job?.agentId;
     return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id })} /> : null;
   }
 
   function renderAnalysis(id: string, job: OncallJobView) {
-    const text = job?.triage?.analysis || job?.text;
+    // The security verdict JSON is shown as actions on the card, not in the analysis text.
+    const text = job?.triage?.analysis || job?.text?.replace(/```json[\s\S]*?```\s*$/, "").trim();
     if (!text || job?.state !== "done") return null;
     const open = expanded[id];
     return (
@@ -433,7 +501,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
       {/* Security */}
       <SectionTitle theme={theme} title={`Security alerts (${data.security.length})`} />
       {data.security.map((s) => {
-        const chip = jobChip(s.job, theme);
+        const chip = securityChip(s.job, theme);
         return (
           <Card key={s.key} theme={theme} compact={layout.compact}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
@@ -445,6 +513,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
+            {renderVerdict(`sec:${s.key}`, s.job)}
             {renderAnalysis(`sec:${s.key}`, s.job)}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
               {s.job?.state !== "running" ? (

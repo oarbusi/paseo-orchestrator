@@ -17,6 +17,8 @@ function jobView(job: OncallJob | undefined) {
     posted: job.posted ?? null,
     fix: job.fix ?? null,
     merged: job.merged ?? null,
+    verdict: job.verdict ?? null,
+    dismissed: job.dismissed ?? null,
   };
 }
 

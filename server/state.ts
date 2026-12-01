@@ -143,6 +143,23 @@ export interface OncallTriage {
 
 export type OncallJobKind = "help-triage" | "issue-triage" | "botpr-analysis" | "test-investigation" | "security-analysis" | "weekly-summary";
 
+/** What a security analysis says to do, parsed from its JSON verdict. */
+export interface SecurityVerdict {
+  /** fix = a bump or code change is needed; covered = an open PR already fixes it; dismiss = not exploitable here; none = nothing to do (e.g. already fixed); wait = no patched version yet. */
+  action: "fix" | "covered" | "dismiss" | "none" | "wait";
+  kind: "bump" | "code" | null;
+  repo: string | null;
+  summary: string;
+  /** Exact fix: package from → to, command, files. */
+  fix: string;
+  coveredBy: string | null;
+  alert: { type: "dependabot" | "code-scanning"; number: number } | null;
+  dismissReason: string | null;
+  dismissComment: string;
+  risk: string;
+  urgency: "now" | "this-week" | "can-wait";
+}
+
 export interface OncallJob {
   id: string;
   kind: OncallJobKind;
@@ -160,6 +177,8 @@ export interface OncallJob {
   posted?: { url: string; at: string };
   fix?: { agentId: string; branch: string; at: string };
   merged?: { at: string; message: string };
+  verdict?: SecurityVerdict;
+  dismissed?: { at: string; url: string };
 }
 
 export interface OncallState {

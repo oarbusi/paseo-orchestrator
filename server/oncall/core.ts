@@ -18,7 +18,7 @@ import { ticketWorktree } from "../nonepic";
 import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { addRepoToPaseo } from "../projects";
-import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallTriage } from "../state";
+import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallTriage, type SecurityVerdict } from "../state";
 import { extractJsonObject } from "../json";
 import { fetchDashboard, teamFile, type Dashboard, type DashboardSection } from "./dashboard";
 import {
@@ -101,6 +101,34 @@ function parseTriage(text: string): OncallTriage {
   };
 }
 
+const DEPENDABOT_REASONS = ["fix_started", "inaccurate", "no_bandwidth", "not_used", "tolerable_risk"];
+const CODE_SCANNING_REASONS = ["false positive", "won't fix", "used in tests"];
+
+export function parseSecurityVerdict(text: string): SecurityVerdict {
+  const raw = extractJsonObject(text, "action");
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const action = (["fix", "covered", "dismiss", "none", "wait"].includes(raw.action as string) ? raw.action : "none") as SecurityVerdict["action"];
+  const alertRaw = raw.alert as { type?: string; number?: unknown } | null | undefined;
+  const alert =
+    alertRaw && (alertRaw.type === "dependabot" || alertRaw.type === "code-scanning") && Number.isInteger(Number(alertRaw.number))
+      ? { type: alertRaw.type as "dependabot" | "code-scanning", number: Number(alertRaw.number) }
+      : null;
+  const reasons = alert?.type === "code-scanning" ? CODE_SCANNING_REASONS : DEPENDABOT_REASONS;
+  return {
+    action,
+    kind: raw.kind === "bump" || raw.kind === "code" ? raw.kind : action === "fix" ? "code" : null,
+    repo: /^[\w.-]+\/[\w.-]+$/.test(str(raw.repo)) ? str(raw.repo) : null,
+    summary: str(raw.summary),
+    fix: str(raw.fix),
+    coveredBy: /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(str(raw.coveredBy)) ? str(raw.coveredBy) : null,
+    alert,
+    dismissReason: reasons.includes(str(raw.dismissReason)) ? str(raw.dismissReason) : null,
+    dismissComment: str(raw.dismissComment),
+    risk: str(raw.risk),
+    urgency: (["now", "this-week", "can-wait"].includes(raw.urgency as string) ? raw.urgency : "can-wait") as SecurityVerdict["urgency"],
+  };
+}
+
 /** Turn hook: an on-call job agent finished. */
 export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string, text: string | null, ok: boolean): Promise<void> {
   const job = (await loadState()).oncall.jobs[jobId];
@@ -114,6 +142,13 @@ export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string,
       patch.triage = parseTriage(text);
     } catch (error) {
       Object.assign(patch, { state: "failed", error: (error as Error).message });
+    }
+  } else if (job.kind === "security-analysis") {
+    // The verdict is optional: older or malformed answers still show as plain analysis.
+    try {
+      patch.verdict = parseSecurityVerdict(text);
+    } catch {
+      patch.verdict = undefined;
     }
   }
   await updateState((s) => {
@@ -672,6 +707,92 @@ Follow the repository's conventions and run the focused tests. When the automate
   });
   await logActivity(`Started a fix for ${job.target} on branch ${branch}`);
   return { ok: true, message: `Implementer started on branch ${branch}.`, agentId: agent.id };
+}
+
+/** Analysis text without its trailing JSON verdict block. */
+export function stripVerdict(text: string): string {
+  return text.replace(/```json[\s\S]*?```\s*$/, "").trim();
+}
+
+/** Branch for a security fix (no Jira key): security/<advisory or rule>. */
+function securityBranch(rule: string): string {
+  const slug = rule.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  return `security/${slug || "alert"}`;
+}
+
+/** Start fix from a security analysis: Implementer (or Plan first) in a worktree on security/<id>. */
+export async function startSecurityFix(paseo: PaseoApi, jobId: string, mode: "implement" | "plan"): Promise<{ ok: boolean; message: string; agentId?: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  const v = job?.verdict;
+  if (!job || job.kind !== "security-analysis" || !v) return { ok: false, message: "Analyze this alert first." };
+  if (job.fix) return { ok: false, message: "A fix is already in progress.", agentId: job.fix.agentId };
+  if (v.action !== "fix") return { ok: false, message: "The analysis did not recommend a fix." };
+  if (!v.repo) return { ok: false, message: "The analysis could not tell which repo to fix." };
+  if (!worktreesAllowed(v.repo)) return { ok: false, message: `${v.repo} is excluded from worktrees.` };
+  const profile = await findProfile(paseo, profileName(mode === "plan" ? "planner" : "implementer"));
+  if (!profile) return { ok: false, message: `No agent profile named "${profileName(mode === "plan" ? "planner" : "implementer")}".` };
+
+  const rule = job.target.split(":").slice(1).join(":") || job.target;
+  const branch = securityBranch(rule);
+  const row = (section("Security alerts")?.tables[0]?.rows ?? []).find((x) => `${x.Repo?.text}:${x.Rule?.text}` === job.target);
+  const root = await addRepoToPaseo(paseo, v.repo);
+  const { workspace } = await ticketWorktree(paseo, root, branch, `${branch}: security fix`);
+  const plan = mode === "plan"
+    ? `\n\nPlan first: investigate, write the plan (approach, steps, files, tests, risks) and the decisions you need from the user, then end your turn and wait for their OK. Do not edit files before they confirm.`
+    : "";
+  const prompt = `Fix this security alert. You are on branch \`${branch}\` in a fresh worktree off the default branch; keep that branch name.
+
+Alert: ${rule} in ${v.repo}${row?.Rule?.url ? ` (${row.Rule.url})` : ""}${v.alert ? ` · ${v.alert.type} alert #${v.alert.number}` : ""}
+Severity: ${row?.Severity?.text ?? "unknown"}
+Summary: ${v.summary}
+Fix to make: ${v.fix || "(see the analysis)"}
+Risk: ${v.risk}
+
+The on-call analysis:
+${stripVerdict(job.text ?? "").slice(0, 12000)}
+${plan}
+
+Make the smallest change that resolves the alert (for a dependency, update the lockfile with the package manager rather than editing it by hand; bump the direct parent if the vulnerable package is transitive and pinned). Run the build and focused tests. When the automated review passes, open the PR as a draft following the repository's conventions and PR template; mention the advisory and the alert in the description. No Jira key is needed for this fix.`;
+  const agent = await workspace.agents.create({
+    config: agentConfigFromProfile(profile),
+    title: `${branch}${mode === "plan" ? " (plan first)" : ""}`.slice(0, 60),
+    prompt,
+    labels: { role: "implementer", ticket: branch },
+    metadata: { [META]: { role: "implementer", stage: "implementing", rounds: 0, ticket: branch, ...(mode === "plan" ? { alwaysReview: true } : {}) } },
+  });
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.fix = { agentId: agent.id, branch, at: new Date().toISOString() };
+  });
+  await logActivity(`Started a security fix for ${rule} in ${v.repo} on branch ${branch}`);
+  return { ok: true, message: `${mode === "plan" ? "Plan-first agent" : "Implementer"} started on branch ${branch}.`, agentId: agent.id };
+}
+
+/** Dismiss a Dependabot / code-scanning alert on GitHub with the analysis' reason, after checking it is still open. */
+export async function dismissSecurityAlert(jobId: string, comment: string): Promise<{ ok: boolean; message: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  const v = job?.verdict;
+  if (!job || !v?.alert || !v.repo) return { ok: false, message: "The analysis did not identify the alert on GitHub." };
+  if (!v.dismissReason) return { ok: false, message: "The analysis gave no valid dismiss reason." };
+  if (!comment.trim()) return { ok: false, message: "Add a short comment explaining the dismissal." };
+  const path = `repos/${v.repo}/${v.alert.type === "dependabot" ? "dependabot" : "code-scanning"}/alerts/${v.alert.number}`;
+  const current = JSON.parse(await run("gh", ["api", path])) as { state?: string; html_url?: string; security_advisory?: { ghsa_id?: string }; rule?: { id?: string } };
+  if (current.state !== "open") return { ok: false, message: `The alert is already ${current.state ?? "closed"}.` };
+  // Guard against the agent pointing at the wrong alert.
+  const rule = job.target.split(":").slice(1).join(":");
+  const id = current.security_advisory?.ghsa_id ?? current.rule?.id ?? "";
+  if (rule && id && !id.toLowerCase().includes(rule.toLowerCase()) && !rule.toLowerCase().includes(id.toLowerCase())) {
+    return { ok: false, message: `Alert #${v.alert.number} is ${id}, not ${rule}; not dismissing.` };
+  }
+  const body = JSON.stringify({ state: "dismissed", dismissed_reason: v.dismissReason, dismissed_comment: comment.trim().slice(0, 280) });
+  await runWithStdin("gh", ["api", "-X", "PATCH", path, "--input", "-"], body);
+  const url = current.html_url ?? `https://github.com/${v.repo}/security`;
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.dismissed = { at: new Date().toISOString(), url };
+  });
+  await logActivity(`Dismissed ${v.alert.type} alert #${v.alert.number} (${rule}) in ${v.repo}: ${v.dismissReason}`);
+  return { ok: true, message: `Dismissed alert #${v.alert.number} as "${v.dismissReason}".` };
 }
 
 /** Approve and merge one low-risk bot PR after re-checking it live. */

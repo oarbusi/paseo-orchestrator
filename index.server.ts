@@ -15,11 +15,11 @@ import { registerOncallHooks } from "./server/oncall/hooks";
 import { oncallView } from "./server/oncall/view";
 import {
   addCover, approveAndMerge, approveAndMergeAllSafe, draftWeeklySummary, oncallTick, pickTicket, postReply,
-  removeCover, runJob, setWeek, startFix, syncOncall, toggleDuty, unpickTicket,
+  removeCover, runJob, setWeek, startFix, syncOncall, toggleDuty, unpickTicket, startSecurityFix, dismissSecurityAlert,
 } from "./server/oncall/core";
 import {
   oncallCoverRpc, oncallDutyRpc, oncallMergeAllRpc, oncallMergeRpc, oncallPickRpc, oncallPostReplyRpc, oncallRunJobRpc,
-  oncallStartFixRpc, oncallSyncRpc, oncallUncoverRpc, oncallUnpickRpc, oncallViewRpc, oncallWeekRpc, oncallWeeklyRpc,
+  oncallStartFixRpc, oncallSyncRpc, oncallSecurityFixRpc, oncallDismissAlertRpc, oncallUncoverRpc, oncallUnpickRpc, oncallViewRpc, oncallWeekRpc, oncallWeeklyRpc,
 } from "./shared/contracts";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
@@ -101,6 +101,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(oncallRunJobRpc, (input, { paseo }) => runJob(paseo, input));
   server.handle(oncallPostReplyRpc, ({ jobId, body }) => postReply(jobId, body));
   server.handle(oncallStartFixRpc, ({ jobId }, { paseo }) => startFix(paseo, jobId));
+  server.handle(oncallSecurityFixRpc, ({ jobId, mode }, { paseo }) => {
+    setPaseo(paseo);
+    return startSecurityFix(paseo, jobId, mode);
+  });
+  server.handle(oncallDismissAlertRpc, ({ jobId, comment }) => dismissSecurityAlert(jobId, comment));
   server.handle(oncallMergeRpc, ({ url }) => approveAndMerge(url));
   server.handle(oncallMergeAllRpc, () => approveAndMergeAllSafe());
   server.handle(oncallDutyRpc, ({ index, done }) => toggleDuty(index, done));

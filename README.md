@@ -35,7 +35,7 @@ The loop is **off by default** (Settings → Review loop). With it off, plugin-s
 | **My PRs** | Lists your open PRs with CI state and unaddressed comments. | **Babysit** a PR opened outside the loop: its first turn is a plan you confirm. |
 | **Non-epic** | Pulls the top 10 Ready for Work non-epic tickets in board order and triages each (quick win / medium / needs detail / non-coding). Shows the PR, whether it is mergeable, and when the Jira ticket is closed. | **Start** (the Implementer works directly) or **Plan first** (the strong Planner profile plans, waits for your OK, then implements in the same session, always reviewed before the draft PR). Both assign the ticket to you and move it to In Progress; triage suggests which one. |
 | **Docs** | Drafts written docs (tech design, scope, free-form) from your thinking and sources, then auto-reviews them against the writing rules: up to 3 rounds of Vale plus the self-review prompt, fixing craft issues automatically, then a perspectives review by 4–6 reader personas. See [Docs writing loop](#docs-writing-loop). | Blocker/High findings and unsupported claims (**Fix it** / **Dismiss**), **Ask the writer**, **Publish to Google Docs**, **Process comments**. |
-| **On-call** | While you are on call (Mon–Fri 09:00–18:00, or a cover): triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips linked issues the team already handles. | Post replies (Jira / GitHub), **Start fix**, **Approve & merge** safe bot PRs, analyze security alerts, manual duties, weekly summary draft. |
+| **On-call** | While you are on call (Mon–Fri 09:00–18:00, or a cover): triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips linked issues the team already handles. | Post replies (Jira / GitHub), **Start fix**, **Approve & merge** safe bot PRs, security alerts: the analysis ends with a verdict and the matching button (**Start fix** / **Plan first** on a `security/<advisory>` branch, **Open the PR** when one already fixes it, **Dismiss on GitHub** with the evidence when it doesn't apply), manual duties, weekly summary draft. |
 
 ### Docs writing loop
 
@@ -119,9 +119,10 @@ Team-wide values (board, quick filters, component → repo map, on-call hours, t
 - Nothing posts to Jira or GitHub without a click, except:
   - the `ai-triage` label after an on-call triage (same as the team workflow);
   - babysitting replies on **your own** PRs (`Fixed in <sha>: <how>`), and resolving threads **started by bots** (a guard script refuses people's threads).
+- **Dismiss on GitHub** re-checks that the alert is still open and is the same advisory/rule before dismissing, and uses the comment you reviewed.
 - **Approve & merge** only works for bot PRs bucketed `safe`/`easy` with passing CI, re-checked live before approving.
 - Bot and chore PRs requested from your team are left for the HELP rota; PRs from people are reviewed automatically.
-- Branches are always the Jira key.
+- Branches are always the Jira key, except security fixes from On-call (`security/<advisory-or-rule>`).
 - Docs: publishing to Google Docs only happens when you press **Publish**; comment feedback becomes *suggestions* you accept or reject.
 
 ## Cost
