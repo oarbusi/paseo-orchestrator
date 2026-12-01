@@ -390,10 +390,16 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
           ) : undefined
         }
       />
-      <Text style={muted}>Safe = bucket safe/easy with passing CI; re-checked live before approving. cluster-first PRs wait for the cluster update.</Text>
+      <Text style={muted}>Safe = bucket safe/easy with passing CI and no other required reviewer; re-checked live before approving. cluster-first PRs wait for the cluster update.</Text>
       {data.botPrs.map((p) => {
         const id = `pr:${p.url}`;
-        const chip = p.job?.merged ? jobChip(p.job, theme) : p.safe ? { label: "Safe", color: theme.colors.statusSuccess } : jobChip(p.job, theme, p.bucket || "unknown");
+        const chip = p.job?.merged
+          ? jobChip(p.job, theme)
+          : p.needsOthers
+            ? { label: "Needs another review", color: theme.colors.statusWarning }
+            : p.safe
+              ? { label: "Safe", color: theme.colors.statusSuccess }
+              : jobChip(p.job, theme, p.bucket || "unknown");
         const recommendation = /RECOMMENDATION:\s*(MERGE|FIX|WAIT)/i.exec(p.job?.text ?? "")?.[1];
         return (
           <Card key={p.url} theme={theme} compact={layout.compact} accent={p.job?.merged ? "#8957e5" : p.safe ? theme.colors.statusSuccess : undefined}>
@@ -404,6 +410,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
                 </Text>
                 <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{p.title}</Text>
                 {p.notes ? <Text style={muted}>{p.notes}</Text> : null}
+                {p.reviewLabel ? <Text style={{ ...body, color: p.needsOthers ? theme.colors.statusWarning : theme.colors.foreground }}>{p.reviewLabel}</Text> : null}
                 {recommendation ? <Text style={body}>Agent recommends: {recommendation.toLowerCase()}</Text> : null}
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />

@@ -277,6 +277,9 @@ export const oncallViewRpc = defineRpc({
         bucket: z.string(),
         notes: z.string(),
         safe: z.boolean(),
+        /** Approved by you but waiting on another required reviewer, auto-merge, etc. */
+        reviewLabel: z.string().nullable(),
+        needsOthers: z.boolean(),
         job: oncallJob,
       }),
     ),

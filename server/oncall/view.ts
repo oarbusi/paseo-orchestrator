@@ -42,7 +42,13 @@ export async function oncallView(paseo: PaseoApi) {
     job: jobView(jobs[`issue:${r["GitHub issue"]?.url}`]),
   })).filter((r) => r.url);
 
-  const botPrs = botPrRows().map((r) => ({ ...r, safe: isSafeBotPr(r), job: jobView(jobs[`pr:${r.url}`]) }));
+  const botPrs = botPrRows().map(({ review, ...r }) => ({
+    ...r,
+    safe: isSafeBotPr({ ...r, review }),
+    reviewLabel: review?.label ?? null,
+    needsOthers: review?.needsOthers ?? false,
+    job: jobView(jobs[`pr:${r.url}`]),
+  }));
 
   const security = (section("Security alerts")?.tables[0]?.rows ?? []).filter((r) => alertStillOpen(r)).map((r) => {
     const key = `${r.Repo?.text}:${r.Rule?.text}`;

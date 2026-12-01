@@ -88,6 +88,46 @@ export async function viewerLogin(): Promise<string> {
   return (await run("gh", ["api", "user", "--jq", ".login"])).trim();
 }
 
+export interface PrReviewStatus {
+  reviewDecision: string | null;
+  mergeState: string;
+  approvedByMe: boolean;
+  /** Pending review requests (people and teams), e.g. ["Docs Cloud Team"]. */
+  waitingOn: string[];
+  autoMerge: boolean;
+}
+
+/** Review/merge status as one gh call, plus the PR basics (for live overlays). */
+export async function prReviewStatus(url: string, me: string): Promise<(PrStatus & PrReviewStatus) | null> {
+  const out = await tryRun("gh", [
+    "pr", "view", url, "--json",
+    `${FIELDS},reviewDecision,mergeStateStatus,reviewRequests,latestReviews,autoMergeRequest`,
+  ]);
+  if (!out) return null;
+  const raw = JSON.parse(out) as Parameters<typeof toStatus>[0] & {
+    reviewDecision?: string;
+    mergeStateStatus?: string;
+    reviewRequests?: Array<{ login?: string; name?: string; slug?: string }>;
+    latestReviews?: Array<{ author?: { login?: string }; state?: string }>;
+    autoMergeRequest?: unknown;
+  };
+  return {
+    ...toStatus(raw),
+    reviewDecision: raw.reviewDecision || null,
+    mergeState: raw.mergeStateStatus ?? "UNKNOWN",
+    approvedByMe: (raw.latestReviews ?? []).some((r) => r.author?.login === me && r.state === "APPROVED"),
+    waitingOn: (raw.reviewRequests ?? []).map((r) => r.name || r.login || r.slug || "").filter(Boolean),
+    autoMerge: Boolean(raw.autoMergeRequest),
+  };
+}
+
+let me: string | null = null;
+/** The gh user, cached for the process. */
+export async function viewerLoginCached(): Promise<string> {
+  me = me ?? (await viewerLogin());
+  return me;
+}
+
 /** The viewer's latest submitted review state on a PR, e.g. APPROVED, CHANGES_REQUESTED, COMMENTED. */
 export async function myLatestReview(repo: string, number: number, me: string): Promise<string | null> {
   const out = await tryRun("gh", [

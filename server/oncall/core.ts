@@ -2,7 +2,7 @@ import { feature, profileName, scratchDir, worktreesAllowed } from "../settings"
 import type { PaseoApi } from "@getpaseo/client";
 import { META, ONCALL } from "../config";
 import { run, tryRun } from "../exec";
-import { prStatus, runWithStdin } from "../github";
+import { prReviewStatus, prStatus, runWithStdin, viewerLoginCached } from "../github";
 import {
   addComment,
   addLabel,
@@ -214,8 +214,28 @@ export function section(title: string): DashboardSection | undefined {
 // The dashboard is published Mon/Wed/Fri; each sync re-checks its items on GitHub so things that
 // were merged, closed or fixed since then disappear, and CI reflects the current state.
 
+/** Why a bot PR can't simply be approved and merged from here (null = nothing in the way). */
+export interface BotPrReview {
+  approvedByMe: boolean;
+  waitingOn: string[];
+  autoMerge: boolean;
+  /** Approved by you, but GitHub still requires someone else's review (e.g. CODEOWNERS for docs). */
+  needsOthers: boolean;
+  /** Short status for the card, or null. */
+  label: string | null;
+}
+
+function botPrReview(r: { approvedByMe: boolean; waitingOn: string[]; autoMerge: boolean; reviewDecision: string | null; mergeState: string }): BotPrReview {
+  const needsOthers = r.reviewDecision === "REVIEW_REQUIRED" && (r.approvedByMe || r.waitingOn.length > 0) && r.mergeState === "BLOCKED";
+  const who = r.waitingOn.length ? r.waitingOn.join(", ") : "another reviewer";
+  let label: string | null = null;
+  if (needsOthers) label = `${r.approvedByMe ? "Approved by you · " : ""}needs review from ${who}${r.autoMerge ? " · auto-merge on" : ""}`;
+  else if (r.autoMerge) label = "Auto-merge on";
+  return { approvedByMe: r.approvedByMe, waitingOn: r.waitingOn, autoMerge: r.autoMerge, needsOthers, label };
+}
+
 interface LiveState {
-  prs: Map<string, { state: string; ci: string }>;
+  prs: Map<string, { state: string; ci: string; review: BotPrReview }>;
   issues: Map<string, string>;
   /** Open Dependabot advisory ids per full repo name; missing repo = unknown (keep rows). */
   openAlerts: Map<string, Set<string>>;
@@ -236,8 +256,8 @@ async function refreshLiveState(): Promise<void> {
   const issueUrls = (section("Triage queue")?.tables[0]?.rows ?? []).map((r) => r["GitHub issue"]?.url).filter((u): u is string => !!u);
   await Promise.all([
     ...prUrls.map(async (url) => {
-      const status = await prStatus({ url });
-      if (status) next.prs.set(url, { state: status.state, ci: CI_LABEL[status.ci] ?? status.ci });
+      const status = await prReviewStatus(url, await viewerLoginCached());
+      if (status) next.prs.set(url, { state: status.state, ci: CI_LABEL[status.ci] ?? status.ci, review: botPrReview(status) });
     }),
     ...issueUrls.map(async (url) => {
       const out = await tryRun("gh", ["issue", "view", url, "--json", "state", "--jq", ".state"]);
@@ -298,11 +318,13 @@ export function botPrRows() {
     size: r.Size?.text ?? "",
     bucket: r.Bucket?.text ?? "",
     notes: r.Notes?.text ?? "",
+    review: live.prs.get(r.PR?.url ?? "")?.review ?? null,
   })).filter((r) => r.url && !isGone(live.prs.get(r.url)?.state));
 }
 
-export function isSafeBotPr(row: { bucket: string; ci: string }): boolean {
-  return ONCALL.safeBuckets.includes(row.bucket.toLowerCase()) && row.ci.toLowerCase() === "passing";
+/** Safe to approve and merge from here: low-risk bucket, CI passing, and nobody else's review required. */
+export function isSafeBotPr(row: { bucket: string; ci: string; review?: BotPrReview | null }): boolean {
+  return ONCALL.safeBuckets.includes(row.bucket.toLowerCase()) && row.ci.toLowerCase() === "passing" && !row.review?.needsOthers;
 }
 
 async function syncDashboard(paseo: PaseoApi, autoJobs: boolean): Promise<void> {
@@ -656,15 +678,32 @@ Follow the repository's conventions and run the focused tests. When the automate
 export async function approveAndMerge(url: string): Promise<{ ok: boolean; message: string }> {
   const row = botPrRows().find((r) => r.url === url);
   if (!row || !isSafeBotPr(row)) return { ok: false, message: "Only bot PRs bucketed safe/easy with passing CI can be merged here." };
-  const live = await prStatus({ url });
-  if (!live || live.state !== "OPEN") return { ok: false, message: "The PR is no longer open." };
-  if (live.isDraft) return { ok: false, message: "The PR is a draft." };
-  if (live.ci !== "SUCCESS") return { ok: false, message: `CI is ${live.ci.toLowerCase()} now; not merging.` };
+  const current = await prStatus({ url });
+  if (!current || current.state !== "OPEN") return { ok: false, message: "The PR is no longer open." };
+  if (current.isDraft) return { ok: false, message: "The PR is a draft." };
+  if (current.ci !== "SUCCESS") return { ok: false, message: `CI is ${current.ci.toLowerCase()} now; not merging.` };
   const view = JSON.parse(await run("gh", ["pr", "view", url, "--json", "mergeable,reviewDecision"])) as { mergeable: string; reviewDecision: string };
   if (view.mergeable === "CONFLICTING") return { ok: false, message: "The PR has conflicts." };
 
-  if (view.reviewDecision !== "APPROVED") {
+  const me = await viewerLoginCached();
+  const before = await prReviewStatus(url, me);
+  if (view.reviewDecision !== "APPROVED" && !before?.approvedByMe) {
     await run("gh", ["pr", "review", url, "--approve", "--body", "Approved during on-call (low-risk dependency update, CI green)."]);
+  }
+  // Your approval may not be enough (e.g. CODEOWNERS require Docs Cloud Team for docs changes).
+  const after = await prReviewStatus(url, me);
+  if (after) {
+    const review = botPrReview(after);
+    live.prs.set(url, { state: after.state, ci: CI_LABEL[after.ci] ?? after.ci, review });
+    if (review.needsOthers) {
+      const auto = after.autoMerge ? true : (await tryRun("gh", ["pr", "merge", url, "--squash", "--auto"])) !== null;
+      if (auto) live.prs.set(url, { state: after.state, ci: CI_LABEL[after.ci] ?? after.ci, review: { ...review, autoMerge: true, label: `${review.label?.replace(/ · auto-merge on$/, "")} · auto-merge on` } });
+      await logActivity(`Approved ${row.label}; it needs review from ${review.waitingOn.join(", ") || "another reviewer"}${auto ? " (auto-merge enabled)" : ""}`);
+      return {
+        ok: false,
+        message: `${row.label}: approved, but it needs review from ${review.waitingOn.join(", ") || "another reviewer"} before it can merge.${auto ? " Auto-merge is on, so it merges once they approve." : ""}`,
+      };
+    }
   }
   let merged: string | null = null;
   let lastError = "";
