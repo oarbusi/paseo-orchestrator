@@ -15,7 +15,12 @@ const REFRESH_MS = 60_000;
 
 export function useReviews() {
   const list = useRpc(listReviewsRpc);
-  return useQuery({ queryKey: QUERY_KEY, queryFn: () => list({}), refetchInterval: REFRESH_MS });
+  return useQuery({
+    queryKey: QUERY_KEY,
+    queryFn: () => list({}),
+    // Poll quickly while a draft is being written so the result (or error) shows up promptly.
+    refetchInterval: (q) => (q.state.data?.items.some((i) => i.draft?.state === "drafting") ? 5_000 : REFRESH_MS),
+  });
 }
 
 export function timeAgo(iso: string): string {
@@ -323,7 +328,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                   color: item.draft.state === "failed" ? theme.colors.statusDanger : theme.colors.foregroundMuted,
                 }}
               >
-                {item.draft.state === "drafting" ? "Drafting GitHub review…" : item.draft.state === "drafted" ? `Draft review on GitHub: ${item.draft.message ?? ""}` : `Draft failed: ${item.draft.message ?? ""}`}
+                {item.draft.state === "drafting" ? "Drafting GitHub review… (usually 1–3 minutes)" : item.draft.state === "drafted" ? `Draft review on GitHub: ${item.draft.message ?? ""}` : `Draft failed: ${item.draft.message ?? ""}`}
               </Text>
             ) : null}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
@@ -355,7 +360,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                   ) : null}
                   <Button
                     theme={theme}
-                    label={item.draft?.state === "drafted" ? "Redraft on GitHub" : "Draft on GitHub"}
+                    label={item.draft?.state === "drafted" ? "Redraft on GitHub" : item.draft?.state === "failed" ? "Retry draft" : "Draft on GitHub"}
                     onPress={() => void draft(item)}
                   />
                 </>
