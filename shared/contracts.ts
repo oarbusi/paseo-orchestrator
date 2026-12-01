@@ -319,3 +319,79 @@ export const oncallMergeRpc = defineRpc({ name: "orchestrator.oncall.merge", inp
 export const oncallMergeAllRpc = defineRpc({ name: "orchestrator.oncall.merge-all", input: z.object({}), output: okMessage });
 export const oncallDutyRpc = defineRpc({ name: "orchestrator.oncall.duty", input: z.object({ index: z.string(), done: z.boolean() }), output: okMessage });
 export const oncallWeeklyRpc = defineRpc({ name: "orchestrator.oncall.weekly", input: z.object({}), output: okMessage });
+
+// ---------- Docs ----------
+
+const docFinding = z.object({
+  id: z.string(),
+  source: z.enum(["vale", "self-review"]),
+  rule: z.string(),
+  severity: z.enum(["blocker", "high", "medium", "low"]),
+  quote: z.string(),
+  issue: z.string(),
+  suggestion: z.string().optional(),
+  line: z.number().optional(),
+});
+export type DocFindingView = z.infer<typeof docFinding>;
+
+const docItem = z.object({
+  slug: z.string(),
+  title: z.string(),
+  type: z.enum(["tech-design", "scope", "free-form"]),
+  audience: z.string(),
+  length: z.enum(["short", "medium", "long"]),
+  stage: z.enum(["gathering", "drafting", "reviewing", "fixing", "ready", "failed", "stopped"]),
+  detail: z.string().nullable(),
+  error: z.string().nullable(),
+  rounds: z.array(
+    z.object({
+      n: z.number(),
+      at: z.string(),
+      valeAlerts: z.number(),
+      findings: z.number(),
+      autoFixed: z.number(),
+      forYou: z.number(),
+      words: z.number(),
+      commit: z.string().optional(),
+      fixLog: z.string().optional(),
+    }),
+  ),
+  maxRounds: z.number(),
+  words: z.number().nullable(),
+  targetWords: z.object({ min: z.number(), max: z.number() }),
+  forYou: z.array(docFinding),
+  dir: z.string(),
+  writerId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  hidden: z.boolean(),
+});
+export type DocItem = z.infer<typeof docItem>;
+
+export const docsListRpc = defineRpc({
+  name: "orchestrator.docs.list",
+  input: z.object({}),
+  output: z.object({ items: z.array(docItem), valeInstalled: z.boolean() }),
+});
+export const docsCreateRpc = defineRpc({
+  name: "orchestrator.docs.create",
+  input: z.object({
+    title: z.string(),
+    type: z.enum(["tech-design", "scope", "free-form"]),
+    audience: z.string(),
+    length: z.enum(["short", "medium", "long"]),
+    thinking: z.string(),
+    sources: z.array(z.string()),
+    existingDoc: z.string().optional(),
+  }),
+  output: z.object({ ok: z.boolean(), message: z.string(), slug: z.string().optional() }),
+});
+export const docsResumeRpc = defineRpc({ name: "orchestrator.docs.resume", input: z.object({ slug: z.string() }), output: okMessage });
+export const docsStopRpc = defineRpc({ name: "orchestrator.docs.stop", input: z.object({ slug: z.string() }), output: okMessage });
+export const docsHideRpc = defineRpc({ name: "orchestrator.docs.hide", input: z.object({ slug: z.string(), hidden: z.boolean() }), output: okMessage });
+export const docsDismissRpc = defineRpc({ name: "orchestrator.docs.dismiss", input: z.object({ slug: z.string(), id: z.string() }), output: okMessage });
+export const docsDraftRpc = defineRpc({
+  name: "orchestrator.docs.draft",
+  input: z.object({ slug: z.string() }),
+  output: z.object({ markdown: z.string().nullable() }),
+});

@@ -1,0 +1,15 @@
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: warning
+ignorecase: true
+swap:
+  utili[sz]e: use
+  utili[sz]ation: use
+  leverag(?:e|es|ed|ing): use
+  facilitate: help
+  in order to: to
+  a myriad of: many
+  myriad: many
+  plethora of: many
+  commence: start
+  endeavou?r: try

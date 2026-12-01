@@ -17,6 +17,7 @@ const FEATURES: Array<{ key: FeatureKey; label: string; hint: string }> = [
   },
   { key: "nonEpic", label: "Non-epic page", hint: "Triage the Ready for Work queue and start tickets." },
   { key: "oncall", label: "On-call page", hint: "HELP queue, dashboard sections and one-click actions while you are on call." },
+  { key: "docs", label: "Docs page", hint: "Draft written docs with agents and auto-review them against your writing rules." },
   { key: "notifications", label: "macOS notifications", hint: "Review ready, implementer needs you, CI limit, PR merged…" },
 ];
 
@@ -34,6 +35,11 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
     reviewer: useRef<SettingsInputHandle | null>(null),
     researcher: useRef<SettingsInputHandle | null>(null),
     planner: useRef<SettingsInputHandle | null>(null),
+    writer: useRef<SettingsInputHandle | null>(null),
+    writingDir: useRef<SettingsInputHandle | null>(null),
+    maxRounds: useRef<SettingsInputHandle | null>(null),
+    driveFolderId: useRef<SettingsInputHandle | null>(null),
+    authorName: useRef<SettingsInputHandle | null>(null),
     reposDir: useRef<SettingsInputHandle | null>(null),
     scratchDir: useRef<SettingsInputHandle | null>(null),
     noWorktreeRepos: useRef<SettingsInputHandle | null>(null),
@@ -68,8 +74,18 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
         reviewer: text("reviewer", "Reviewer"),
         researcher: text("researcher", "Researcher"),
         planner: text("planner", "Planner"),
+        writer: text("writer", "Writer"),
       },
-      paths: { reposDir: text("reposDir", "~/Documents/repositories"), scratchDir: refs.scratchDir.current?.getText().trim() ?? "" },
+      paths: {
+        reposDir: text("reposDir", "~/Documents/repositories"),
+        scratchDir: refs.scratchDir.current?.getText().trim() ?? "",
+        writingDir: text("writingDir", "~/Documents/writing-docs"),
+      },
+      docs: {
+        maxRounds: Math.min(5, Math.max(1, Number.parseInt(text("maxRounds", "3"), 10) || 3)),
+        driveFolderId: refs.driveFolderId.current?.getText().trim() ?? "",
+        authorName: refs.authorName.current?.getText().trim() ?? "",
+      },
       noWorktreeRepos: (refs.noWorktreeRepos.current?.getText() ?? "")
         .split(",")
         .map((r) => r.trim())
@@ -103,6 +119,7 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
           <SettingsInput ref={refs.reviewer} label="Reviewer" hint="Read-only reviews (a cheap model works well)." initialValue={values.profiles.reviewer} onChangeText={() => {}} />
           <SettingsInput ref={refs.researcher} label="Researcher" hint="Read-only triage and analysis." initialValue={values.profiles.researcher} onChangeText={() => {}} />
           <SettingsInput ref={refs.planner} label="Planner" hint="Plans 'needs detail' tickets before implementing." initialValue={values.profiles.planner} onChangeText={() => {}} />
+          <SettingsInput ref={refs.writer} label="Writer" hint="Drafts and revises docs on the Docs page." initialValue={values.profiles.writer} onChangeText={() => {}} />
         </SettingsCard>
       </SettingsSection>
 
@@ -124,6 +141,22 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
             initialValue={values.noWorktreeRepos.join(", ")}
             onChangeText={() => {}}
           />
+          <SettingsInput ref={refs.writingDir} label="Writing folder" hint="One folder (a git repo) per doc from the Docs page." initialValue={values.paths.writingDir} onChangeText={() => {}} />
+          <SettingsInput ref={refs.maxRounds} label="Doc review rounds" hint="Automatic review-and-fix rounds (1–5) before a doc is handed to you." initialValue={String(values.docs.maxRounds)} onChangeText={() => {}} />
+          <SettingsInput
+            ref={refs.driveFolderId}
+            label="Google Drive folder for docs"
+            hint="Folder ID for published docs. Empty: My Drive."
+            initialValue={values.docs.driveFolderId}
+            onChangeText={() => {}}
+          />
+          <SettingsInput
+            ref={refs.authorName}
+            label="Author name for docs"
+            hint='Used in "Written by … (with AI assistance for drafting)." Empty: your Jira display name.'
+            initialValue={values.docs.authorName}
+            onChangeText={() => {}}
+          />
           <SettingsAction label="Save profiles and folders" actionLabel={s.saving ? "Saving…" : "Save"} disabled={s.saving} onPress={() => void saveText()} />
         </SettingsCard>
       </SettingsSection>
@@ -131,6 +164,7 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
       <SettingsSection title="Setup">
         <SettingsCard>
           <SettingsRow label="GitHub" hint="Uses your gh CLI login (gh auth status)." />
+          <SettingsRow label="Vale" hint="Docs page linting: brew install vale. The Google style ships with the plugin." />
           <SettingsRow label="Jira" hint={'Personal Access Token in the macOS Keychain: security add-generic-password -s paseo-jira -a "$USER" -w'} />
         </SettingsCard>
       </SettingsSection>

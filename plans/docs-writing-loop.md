@@ -1,6 +1,6 @@
 # Plan: Docs writing loop (Docs page)
 
-Status: agreed 2026-12-01, not started. Build in 3 phases; each phase is usable on its own.
+Status: agreed 2026-12-01. Phase 1 built 2026-12-01. Build in 3 phases; each phase is usable on its own.
 
 ## Goal
 

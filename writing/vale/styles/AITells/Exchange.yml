@@ -1,0 +1,12 @@
+extends: existence
+message: "AI tell: exchange metaphor '%s'. Say what it does instead."
+level: warning
+ignorecase: true
+tokens:
+  - earns? its place
+  - earns? its keep
+  - pays? for itself
+  - pays? its way
+  - buys? us
+  - worth its weight
+  - pulls? its weight

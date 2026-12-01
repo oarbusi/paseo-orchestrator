@@ -1,0 +1,26 @@
+extends: existence
+message: "AI tell: '%s' is puffery. Say what the thing does, or cut it."
+level: warning
+ignorecase: true
+tokens:
+  - pivotal
+  - a testament to
+  - testament to
+  - game[- ]changer
+  - groundbreaking
+  - cutting[- ]edge
+  - seamless(?:ly)?
+  - robust
+  - delve(?:s|d)? into
+  - in today's fast-paced
+  - ever-evolving
+  - landscape
+  - tapestry
+  - unlock(?:s|ing)? the (?:power|potential)
+  - paradigm shift
+  - transformative
+  - revolutioni[sz]e
+  - crucial(?:ly)?
+  - vital
+  - unparalleled
+  - holistic

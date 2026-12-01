@@ -1,0 +1,8 @@
+extends: existence
+message: "AI tell: 'it's not X, it's Y' reframe. State the point directly."
+level: warning
+ignorecase: true
+nonword: true
+tokens:
+  - "\\b(?:it'?s|this is|that'?s|it is) not (?:just |only |merely |about )?[^.;:]{1,60}[,;:—-]+ (?:it'?s|this is|that'?s|it is|but)\\b"
+  - "\\bnot (?:just|only|merely) [^.;]{1,60}, but\\b"
