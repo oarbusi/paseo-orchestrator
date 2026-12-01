@@ -33,7 +33,7 @@ The loop is **off by default** (Settings → Review loop). With it off, plugin-s
 |---|---|---|
 | **PR reviews** | Every 30 min, finds PRs where you (or your team) are requested and reviews the ones written by people, in a worktree. Re-reviews only the new commits when the author pushes. Archives reviewers and worktrees when the PR merges. Bot PRs where you are requested *personally* wait for your notes. | **Draft on GitHub** turns findings into a *pending* review (visible only to you) to edit and submit. |
 | **My PRs** | Lists your open PRs with CI state and unaddressed comments. | **Babysit** a PR opened outside the loop: its first turn is a plan you confirm. |
-| **Non-epic** | Pulls the top 10 Ready for Work non-epic tickets in board order and triages each (quick win / medium / needs detail / non-coding). Shows the PR, whether it is mergeable, and when the Jira ticket is closed. | **Start**: assigns the ticket to you, moves it to In Progress, starts an implementer (a planner first for "needs detail"). |
+| **Non-epic** | Pulls the top 10 Ready for Work non-epic tickets in board order and triages each (quick win / medium / needs detail / non-coding). Shows the PR, whether it is mergeable, and when the Jira ticket is closed. | **Start** (the Implementer works directly) or **Plan first** (the strong Planner profile plans, waits for your OK, then implements in the same session, always reviewed before the draft PR). Both assign the ticket to you and move it to In Progress; triage suggests which one. |
 | **Docs** | Drafts written docs (tech design, scope, free-form) from your thinking and sources, then auto-reviews them against the writing rules: up to 3 rounds of Vale plus the self-review prompt, fixing craft issues automatically, then a perspectives review by 4–6 reader personas. See [Docs writing loop](#docs-writing-loop). | Blocker/High findings and unsupported claims (**Fix it** / **Dismiss**), **Ask the writer**, **Publish to Google Docs**, **Process comments**. |
 | **On-call** | While you are on call (Mon–Fri 09:00–18:00, or a cover): triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips linked issues the team already handles. | Post replies (Jira / GitHub), **Start fix**, **Approve & merge** safe bot PRs, analyze security alerts, manual duties, weekly summary draft. |
 
@@ -78,7 +78,7 @@ The repo is private: ask for access first. Paseo clones it with your own git cre
    | Implementer | capable coding model, **auto** mode | writing code, PRs, babysitting |
    | Reviewer | cheap model, **plan** mode | PR reviews and the loop's reviews |
    | Researcher | cheap model, **plan** mode | triage and analysis |
-   | Planner | strongest model, high thinking | planning "needs detail" tickets |
+   | Planner | strongest model, high thinking, **auto** mode | "Plan first" tickets: plans, waits for your OK, then implements |
    | Writer | strongest model, medium thinking, **auto** mode | drafting and revising docs (Docs page) |
 
 2. **GitHub**: `gh auth status` must show you logged in.

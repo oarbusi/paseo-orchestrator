@@ -118,7 +118,7 @@ export function OrchestratorSettings({ theme }: PluginSurfaceProps) {
           <SettingsInput ref={refs.implementer} label="Implementer" hint="Writes code, opens draft PRs, babysits them." initialValue={values.profiles.implementer} onChangeText={() => {}} />
           <SettingsInput ref={refs.reviewer} label="Reviewer" hint="Read-only reviews (a cheap model works well)." initialValue={values.profiles.reviewer} onChangeText={() => {}} />
           <SettingsInput ref={refs.researcher} label="Researcher" hint="Read-only triage and analysis." initialValue={values.profiles.researcher} onChangeText={() => {}} />
-          <SettingsInput ref={refs.planner} label="Planner" hint="Plans 'needs detail' tickets before implementing." initialValue={values.profiles.planner} onChangeText={() => {}} />
+          <SettingsInput ref={refs.planner} label="Planner / strong implementer" hint="Plan first tickets: plans, waits for your OK, then implements (strong model)." initialValue={values.profiles.planner} onChangeText={() => {}} />
           <SettingsInput ref={refs.writer} label="Writer" hint="Drafts and revises docs on the Docs page." initialValue={values.profiles.writer} onChangeText={() => {}} />
         </SettingsCard>
       </SettingsSection>

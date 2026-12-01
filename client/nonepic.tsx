@@ -99,9 +99,9 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
     }
   }
 
-  async function startMany(keys: string[]) {
+  async function startMany(keys: string[], mode?: "implement" | "plan") {
     for (const key of keys) {
-      await act(`start:${key}`, () => startCall({ key }));
+      await act(`start:${key}`, () => startCall({ key, mode }));
     }
     setSelected([]);
   }
@@ -127,7 +127,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
         </View>
         <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
           {selected.length > 0 ? (
-            <Button theme={theme} primary label={`Start selected (${selected.length})`} onPress={() => void startMany(selected)} />
+            <Button theme={theme} primary label={`Start selected (${selected.length}, suggested mode)`} onPress={() => void startMany(selected)} />
           ) : null}
           <Button
             theme={theme}
@@ -195,6 +195,11 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             </View>
 
             {t.triage.summary ? <Text style={body}>{t.triage.summary}</Text> : null}
+            {t.triage.planFirst && !t.started ? (
+              <Text style={{ ...body, color: theme.colors.statusWarning }}>
+                Triage suggests Plan first{t.triage.planFirstReason ? `: ${t.triage.planFirstReason}` : ""}.
+              </Text>
+            ) : null}
             {t.triage.approach.length > 0 && !t.started ? (
               <View style={{ gap: 2 }}>
                 {t.triage.approach.map((step, i) => (
@@ -239,9 +244,15 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
                 <>
                   <Button
                     theme={theme}
-                    primary
-                    label={busy === `start:${t.key}` ? "Starting…" : t.triage.effort === "needs-detail" ? "Plan first" : "Start"}
-                    onPress={() => void startMany([t.key])}
+                    primary={!t.triage.planFirst}
+                    label={busy === `start:${t.key}` ? "Starting…" : "Start"}
+                    onPress={() => void startMany([t.key], "implement")}
+                  />
+                  <Button
+                    theme={theme}
+                    primary={t.triage.planFirst}
+                    label="Plan first"
+                    onPress={() => void startMany([t.key], "plan")}
                   />
                   <Button
                     theme={theme}

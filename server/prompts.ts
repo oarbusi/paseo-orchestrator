@@ -250,8 +250,12 @@ Reply with only a JSON object in a \`\`\`json code block:
   "summary": "1-2 sentences: what the change is.",
   "approach": ["2-4 short steps"],
   "files": ["main files likely touched"],
-  "questions": ["open questions; empty if none"]
-}`;
+  "questions": ["open questions; empty if none"],
+  "planFirst": true | false,
+  "planFirstReason": "if planFirst: one short phrase on why, e.g. 'touches the state upgrader'; else empty"
+}
+
+Set "planFirst" to true when getting it right needs a careful plan and a strong model: cross-cutting or risky changes (schema or state migrations, breaking changes, concurrency, security, public API), several reasonable designs, or unclear requirements. Small, contained changes are false.`;
 }
 
 export function implementTicketPrompt(input: {
@@ -277,25 +281,34 @@ ${notes || "(none)"}
 Follow the repository's conventions and run the focused tests for what you change. When the automated review passes, open the PR as a draft, follow the PR template, and include "Jira: ${input.ticket.key}" in the description.`;
 }
 
-export function planTicketPrompt(input: {
+export function planFirstTicketPrompt(input: {
   ticket: Parameters<typeof ticketBlock>[0];
-  triage: { summary?: string; approach?: string[]; questions?: string[] };
+  triage: { summary?: string; approach?: string[]; files?: string[]; questions?: string[]; planFirstReason?: string };
   branch: string;
-  implementerProvider: string;
-  implementerMode?: string;
 }): string {
-  return `Plan this Jira ticket before anyone implements it. Triage marked it "needs detail". You are on branch \`${input.branch}\` in a fresh worktree off the default branch. Do not edit code.
+  const notes = [
+    input.triage.summary ? `Summary: ${input.triage.summary}` : "",
+    input.triage.planFirstReason ? `Why plan first: ${input.triage.planFirstReason}` : "",
+    input.triage.approach?.length ? `Triage's rough approach:\n${input.triage.approach.map((a) => `- ${a}`).join("\n")}` : "",
+    input.triage.files?.length ? `Likely files: ${input.triage.files.join(", ")}` : "",
+    input.triage.questions?.length ? `Open questions:\n${input.triage.questions.map((q) => `- ${q}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return `This Jira ticket needs extra care: plan it properly, get the user's OK, then implement it yourself in this session. You are on branch \`${input.branch}\` in a fresh worktree off the default branch; keep that branch name so Jira links the PR.
 
 ${ticketBlock(input.ticket)}
 
 Triage notes:
-${input.triage.summary ?? ""}
-${input.triage.questions?.length ? `Open questions:\n${input.triage.questions.map((q) => `- ${q}`).join("\n")}` : ""}
+${notes || "(none)"}
 
-1. Investigate the code and write a concrete implementation plan: steps, files, tests, and risks.
-2. List the decisions you need from the user, with your recommendation for each.
-3. Stop and wait for the user to confirm or adjust the plan.
-4. After the user confirms, hand off by creating an implementer agent in this same workspace with the Paseo create_agent tool: provider "${input.implementerProvider}"${input.implementerMode ? `, settings.modeId "${input.implementerMode}"` : ""}, labels {"role": "implementer"}, a short title, and an initialPrompt containing the ticket key, the agreed plan, the branch name \`${input.branch}\`, and the instruction to open the PR as a draft with "Jira: ${input.ticket.key}" in the description. Then tell the user the implementer has started.`;
+Phase 1, plan (this turn). Do not edit any files yet.
+1. Investigate the code the change touches, the tests around it, and similar past changes (git log) until you understand it.
+2. Write a concrete plan: the approach and why (with alternatives you rejected), the steps, the files, the tests you will add or change, and the risks (compatibility, migrations, edge cases).
+3. List the decisions you need from the user, each with your recommendation.
+4. End your turn and wait for the user to confirm or adjust the plan.
+
+Phase 2, implement (after the user confirms). Follow the agreed plan; if you find it is wrong, stop and say so instead of improvising. Follow the repository's conventions and run the focused tests. An automated reviewer checks your diff after each turn; when it passes, open the PR as a draft, follow the PR template, and include "Jira: ${input.ticket.key}" and a short summary of the agreed plan in the description.`;
 }
 
 export function batchedWakeMessage(input: {

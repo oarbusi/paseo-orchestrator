@@ -77,6 +77,9 @@ export interface TicketTriage {
   approach?: string[];
   files?: string[];
   questions?: string[];
+  /** Triage recommends "Plan first" (strong model, plan confirmed by the user, always reviewed). */
+  planFirst?: boolean;
+  planFirstReason?: string;
   error?: string;
   /** Ticket `updated` timestamp the triage was based on; unchanged tickets are not re-triaged. */
   basedOn?: string;

@@ -7,9 +7,9 @@ import { rollupCi } from "./github";
 import { extractJsonObject } from "./json";
 import { assignToMe, getTicket, topColumnTickets, transitionTo, type JiraTicket } from "./jira";
 import { notify } from "./notify";
-import { agentConfigFromProfile, findProfile, providerString } from "./profiles";
+import { agentConfigFromProfile, findProfile } from "./profiles";
 import { addRepoToPaseo, findLocalClone, localRepoRoot } from "./projects";
-import { implementTicketPrompt, planTicketPrompt, triagePrompt } from "./prompts";
+import { implementTicketPrompt, planFirstTicketPrompt, triagePrompt } from "./prompts";
 import { loadState, updateState, type Effort, type TicketEntry, type TicketTriage } from "./state";
 
 function mappedRepo(components: string[]): string | null {
@@ -241,6 +241,8 @@ export function parseTriage(text: string): Partial<TicketTriage> {
     approach: list(raw.approach),
     files: list(raw.files),
     questions: list(raw.questions),
+    planFirst: raw.planFirst === true || effort === "needs-detail",
+    planFirstReason: typeof raw.planFirstReason === "string" ? raw.planFirstReason : effort === "needs-detail" ? "requirements need detail" : "",
   };
 }
 
@@ -264,8 +266,17 @@ export async function onTriageDone(paseo: PaseoApi, agentId: string, key: string
   await finishIfDone();
 }
 
-/** Assigns the ticket, moves it to In Progress, and starts an implementer (or a planner for "needs detail"). */
-export async function startTicket(paseo: PaseoApi, key: string): Promise<{ started: boolean; message: string; agentId?: string }> {
+/** The mode triage recommends: "plan" for needs-detail or when triage flagged the ticket as risky. */
+export function recommendedMode(triage: TicketTriage): "implement" | "plan" {
+  return triage.effort === "needs-detail" || triage.planFirst ? "plan" : "implement";
+}
+
+/**
+ * Assigns the ticket, moves it to In Progress, and starts an agent in a worktree on the Jira-key branch:
+ * "implement" = the Implementer works directly; "plan" = the strong Planner profile plans, waits for the
+ * user's OK, then implements in the same session and is always reviewed before the draft PR.
+ */
+export async function startTicket(paseo: PaseoApi, key: string, requestedMode?: "implement" | "plan"): Promise<{ started: boolean; message: string; agentId?: string }> {
   const entry: TicketEntry | undefined = (await loadState()).nonEpic.tickets[key];
   if (!entry) return { started: false, message: "Unknown ticket." };
   if (entry.started) return { started: false, message: "Already started.", agentId: entry.started.agentId };
@@ -275,10 +286,9 @@ export async function startTicket(paseo: PaseoApi, key: string): Promise<{ start
   if (!repo) return { started: false, message: "Triage could not tell which repo this belongs to. Re-triage or start it manually." };
   if (!worktreesAllowed(repo)) return { started: false, message: `${repo} is excluded from worktrees.` };
 
-  const planFirst = entry.triage.effort === "needs-detail";
-  const [implementer, planner] = await Promise.all([findProfile(paseo, profileName("implementer")), findProfile(paseo, profileName("planner"))]);
-  if (!implementer) return { started: false, message: `No agent profile named "${profileName("implementer")}".` };
-  if (planFirst && !planner) return { started: false, message: `No agent profile named "${profileName("planner")}".` };
+  const planFirst = (requestedMode ?? recommendedMode(entry.triage)) === "plan";
+  const profile = await findProfile(paseo, profileName(planFirst ? "planner" : "implementer"));
+  if (!profile) return { started: false, message: `No agent profile named "${profileName(planFirst ? "planner" : "implementer")}".` };
 
   const ticket = await getTicket(key);
   // Jira first, so a failure here leaves nothing half-created.
@@ -289,26 +299,14 @@ export async function startTicket(paseo: PaseoApi, key: string): Promise<{ start
   const root = await addRepoToPaseo(paseo, repo);
   const { workspace } = await ticketWorktree(paseo, root, key, `${key}: ${ticket.summary}`);
   const triage = entry.triage;
-  const agent = planFirst
-    ? await workspace.agents.create({
-        config: agentConfigFromProfile(planner!),
-        title: `Plan ${key}`.slice(0, 60),
-        prompt: planTicketPrompt({
-          ticket,
-          triage,
-          branch: key,
-          implementerProvider: providerString(implementer),
-          implementerMode: implementer.modeId,
-        }),
-        labels: { role: "planner", ticket: key },
-      })
-    : await workspace.agents.create({
-        config: agentConfigFromProfile(implementer),
-        title: `${key}: ${ticket.summary}`.slice(0, 60),
-        prompt: implementTicketPrompt({ ticket, triage, branch: key }),
-        labels: { role: "implementer", ticket: key },
-        metadata: { [META]: { role: "implementer", stage: "implementing", rounds: 0, ticket: key } },
-      });
+  const agent = await workspace.agents.create({
+    config: agentConfigFromProfile(profile),
+    title: `${key}${planFirst ? " (plan first)" : ""}: ${ticket.summary}`.slice(0, 60),
+    prompt: planFirst ? planFirstTicketPrompt({ ticket, triage, branch: key }) : implementTicketPrompt({ ticket, triage, branch: key }),
+    labels: { role: "implementer", ticket: key },
+    // Plan-first agents always go through the automated reviewer, even with the global loop off.
+    metadata: { [META]: { role: "implementer", stage: "implementing", rounds: 0, ticket: key, ...(planFirst ? { alwaysReview: true } : {}) } },
+  });
 
   await updateState((s) => {
     const t = s.nonEpic.tickets[key];
@@ -316,7 +314,7 @@ export async function startTicket(paseo: PaseoApi, key: string): Promise<{ start
   });
   return {
     started: true,
-    message: `${key} ${jiraNote}; ${planFirst ? "planner" : "implementer"} started in a worktree on branch ${key}.`,
+    message: `${key} ${jiraNote}; ${planFirst ? "plan-first agent started (it waits for your OK on the plan)" : "implementer started"} in a worktree on branch ${key}.`,
     agentId: agent.id,
   };
 }
@@ -436,6 +434,8 @@ export async function nonEpicView() {
         files: t.triage.files ?? [],
         questions: t.triage.questions ?? [],
         error: t.triage.error ?? null,
+        planFirst: recommendedMode(t.triage) === "plan",
+        planFirstReason: t.triage.planFirstReason || null,
       },
       started: t.started ? { at: t.started.at, mode: t.started.mode, agentId: t.started.agentId, jira: t.started.jira } : null,
       pr: t.started ? await ticketPr(t.started.repo, t.key) : null,

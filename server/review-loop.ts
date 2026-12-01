@@ -25,6 +25,14 @@ export interface ImplementerMeta {
   rounds?: number;
   lastFingerprint?: string;
   reviewerId?: string;
+  /** Reviewed before the PR even when the global review loop is off ("Plan first" tickets). */
+  alwaysReview?: boolean;
+  ticket?: string;
+}
+
+/** Whether this implementer goes through the automated reviewer. */
+function loopOn(meta: ImplementerMeta): boolean {
+  return feature("reviewLoop") || meta.alwaysReview === true;
 }
 
 interface ReviewerMeta {
@@ -231,7 +239,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         metadata = { ...request.metadata, ...toJson(meta) };
       }
       if (!meta) return;
-      const extra = meta.role === "implementer" ? implementerInstructions(feature("reviewLoop")) : reviewerInstructions();
+      const extra = meta.role === "implementer" ? implementerInstructions(loopOn(meta)) : reviewerInstructions();
       return {
         ...request,
         appendSystemPrompt: [...(request.appendSystemPrompt ?? []), extra],
@@ -270,7 +278,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
           return;
         }
         if (stage !== "implementing") return;
-        if (!feature("reviewLoop")) {
+        if (!loopOn(meta)) {
           // No automated review: the implementer opens its own draft PR; babysit it once it exists.
           await trackImplementerPr(paseo, event.agent);
           return;

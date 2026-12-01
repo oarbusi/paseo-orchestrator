@@ -146,6 +146,9 @@ export const ticketSchema = z.object({
     files: z.array(z.string()),
     questions: z.array(z.string()),
     error: z.string().nullable(),
+    /** Triage recommends Plan first. */
+    planFirst: z.boolean(),
+    planFirstReason: z.string().nullable(),
   }),
   started: z
     .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
@@ -185,7 +188,12 @@ const actionResult = z.object({ started: z.boolean(), message: z.string(), agent
 
 export const nonEpicTriageRpc = defineRpc({ name: "orchestrator.nonepic.triage", input: z.object({}), output: actionResult });
 export const nonEpicRetriageRpc = defineRpc({ name: "orchestrator.nonepic.retriage", input: z.object({ key: z.string() }), output: actionResult });
-export const nonEpicStartRpc = defineRpc({ name: "orchestrator.nonepic.start", input: z.object({ key: z.string() }), output: actionResult });
+/** mode: "implement" (Implementer directly) or "plan" (strong model plans, you confirm, it implements; always reviewed). Default: triage's recommendation. */
+export const nonEpicStartRpc = defineRpc({
+  name: "orchestrator.nonepic.start",
+  input: z.object({ key: z.string(), mode: z.enum(["implement", "plan"]).optional() }),
+  output: actionResult,
+});
 export const nonEpicHideRpc = defineRpc({
   name: "orchestrator.nonepic.hide",
   input: z.object({ keys: z.array(z.string()), hidden: z.boolean() }),

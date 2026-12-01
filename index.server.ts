@@ -79,7 +79,7 @@ export default function contribute(server: PluginServerContext) {
     return runTriage(paseo);
   });
   server.handle(nonEpicRetriageRpc, ({ key }, { paseo }) => retriage(paseo, key));
-  server.handle(nonEpicStartRpc, ({ key }, { paseo }) => startTicket(paseo, key));
+  server.handle(nonEpicStartRpc, ({ key, mode }, { paseo }) => startTicket(paseo, key, mode));
   server.handle(nonEpicHideRpc, ({ keys, hidden }) => setTicketHidden(keys, hidden));
 
   // On-call: sync the HELP queue + dashboard every 30 minutes while on call (checked every 5).
