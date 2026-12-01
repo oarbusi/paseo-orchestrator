@@ -1,6 +1,6 @@
 # Plan: Docs writing loop (Docs page)
 
-Status: agreed 2026-12-01. Phase 1 built 2026-12-01. Build in 3 phases; each phase is usable on its own.
+Status: agreed 2026-12-01. All 3 phases built 2026-12-01. Not built: automatic detection of new Google Doc comments (needs an agent per check, so it stays a button). Build in 3 phases; each phase is usable on its own.
 
 ## Goal
 

@@ -340,7 +340,7 @@ const docItem = z.object({
   type: z.enum(["tech-design", "scope", "free-form"]),
   audience: z.string(),
   length: z.enum(["short", "medium", "long"]),
-  stage: z.enum(["gathering", "drafting", "reviewing", "fixing", "ready", "failed", "stopped"]),
+  stage: z.enum(["gathering", "drafting", "reviewing", "fixing", "perspectives", "ready", "revising", "publishing", "commenting", "failed", "stopped"]),
   detail: z.string().nullable(),
   error: z.string().nullable(),
   rounds: z.array(
@@ -365,6 +365,39 @@ const docItem = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   hidden: z.boolean(),
+  perspectives: z
+    .object({
+      state: z.enum(["running", "done", "failed"]),
+      at: z.string(),
+      personas: z.array(z.object({ name: z.string(), who: z.string() })),
+      synthesis: z.string().optional(),
+      error: z.string().optional(),
+    })
+    .nullable(),
+  google: z.object({ docId: z.string(), url: z.string(), publishedAt: z.string() }).nullable(),
+  comments: z.array(
+    z.object({
+      commentId: z.string(),
+      author: z.string(),
+      comment: z.string(),
+      quote: z.string(),
+      action: z.enum(["suggested", "not-changed"]),
+      explanation: z.string(),
+      at: z.string(),
+    }),
+  ),
+  commentsProcessedAt: z.string().nullable(),
+  revisions: z.array(
+    z.object({
+      at: z.string(),
+      instruction: z.string(),
+      findingId: z.string().optional(),
+      quote: z.string().optional(),
+      reply: z.string().optional(),
+      commit: z.string().optional(),
+      state: z.enum(["running", "done", "failed"]),
+    }),
+  ),
 });
 export type DocItem = z.infer<typeof docItem>;
 
@@ -393,5 +426,20 @@ export const docsDismissRpc = defineRpc({ name: "orchestrator.docs.dismiss", inp
 export const docsDraftRpc = defineRpc({
   name: "orchestrator.docs.draft",
   input: z.object({ slug: z.string() }),
-  output: z.object({ markdown: z.string().nullable() }),
+  output: z.object({
+    markdown: z.string().nullable(),
+    history: z.array(z.object({ commit: z.string(), subject: z.string(), at: z.string() })),
+  }),
 });
+export const docsDiffRpc = defineRpc({
+  name: "orchestrator.docs.diff",
+  input: z.object({ slug: z.string(), commit: z.string() }),
+  output: z.object({ diff: z.string() }),
+});
+export const docsReviseRpc = defineRpc({
+  name: "orchestrator.docs.revise",
+  input: z.object({ slug: z.string(), instruction: z.string(), findingId: z.string().optional() }),
+  output: okMessage,
+});
+export const docsPublishRpc = defineRpc({ name: "orchestrator.docs.publish", input: z.object({ slug: z.string() }), output: okMessage });
+export const docsCommentsRpc = defineRpc({ name: "orchestrator.docs.comments", input: z.object({ slug: z.string() }), output: okMessage });

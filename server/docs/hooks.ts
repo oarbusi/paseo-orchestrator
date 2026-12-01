@@ -28,6 +28,9 @@ async function answer(paseo: PaseoApi, meta: DocAgentMeta, agentId: string, req:
   const allow = () => ref.respondToPermission({ requestId: req.id, response: { behavior: "allow" } });
   const deny = (message: string) => ref.respondToPermission({ requestId: req.id, response: { behavior: "deny", message } });
   const name = req.name ?? "";
+  // Publishing and comment processing: the writer may create a Doc and edit/suggest in Docs, nothing else
+  // (no share, trash, copy, move or Drive metadata changes).
+  if (meta.docRole === "writer" && req.kind === "tool" && /^mcp__.*google.?(drive__create_file|docs__update_doc)$/i.test(name)) return allow();
   if (req.kind === "tool" && name.startsWith("mcp__")) {
     if (READ_TOOL.test(name) && !WRITE_TOOL.test(name)) return allow();
     return deny("Docs agents may only read from connected tools.");

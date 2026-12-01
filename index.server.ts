@@ -24,9 +24,9 @@ import {
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
 import { registerDocsHooks } from "./server/docs/hooks";
-import { createDoc, dismissFinding, readDraft, resumeDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
+import { createDoc, processComments, publishDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
 import { docsList } from "./server/docs/view";
-import { docsCreateRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsStopRpc } from "./shared/contracts";
+import { docsCommentsRpc, docsPublishRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
@@ -119,7 +119,20 @@ export default function contribute(server: PluginServerContext) {
   server.handle(docsStopRpc, ({ slug }, { paseo }) => stopDoc(paseo, slug));
   server.handle(docsHideRpc, ({ slug, hidden }) => setDocHidden(slug, hidden));
   server.handle(docsDismissRpc, ({ slug, id }) => dismissFinding(slug, id));
-  server.handle(docsDraftRpc, async ({ slug }) => ({ markdown: await readDraft(slug) }));
+  server.handle(docsDraftRpc, async ({ slug }) => ({ markdown: await readDraft(slug), history: await draftHistory(slug) }));
+  server.handle(docsDiffRpc, async ({ slug, commit }) => ({ diff: await draftDiff(slug, commit) }));
+  server.handle(docsPublishRpc, ({ slug }, { paseo }) => {
+    setPaseo(paseo);
+    return publishDoc(paseo, slug);
+  });
+  server.handle(docsCommentsRpc, ({ slug }, { paseo }) => {
+    setPaseo(paseo);
+    return processComments(paseo, slug);
+  });
+  server.handle(docsReviseRpc, ({ slug, instruction, findingId }, { paseo }) => {
+    setPaseo(paseo);
+    return reviseDoc(paseo, slug, { instruction, findingId });
+  });
 
   return () => {
     stopSettings();

@@ -12,13 +12,15 @@ import { agentConfigFromProfile, findProfile } from "../profiles";
 import { profileName, settings, writingDir } from "../settings";
 import { loadState, updateState, type DocEntry, type DocFinding, type DocLength, type DocRound, type DocSeverity, type DocType } from "../state";
 import { gitCommit, guidePrompt, rulesDir, slugify, templateFor, wordCount } from "./files";
-import { briefMarkdown, draftPrompt, fixPrompt, gatherPrompt, selfReviewPrompt } from "./prompts";
+import { briefMarkdown, commentsPrompt, publishPrompt, draftPrompt, fixPrompt, gatherPrompt, personasPrompt, perspectivePrompt, revisePrompt, selfReviewPrompt, synthesisPrompt } from "./prompts";
 import { runVale, type ValeAlert } from "./vale";
 
 const GATHER_TIMEOUT_MS = 20 * 60 * 1000;
 const DRAFT_TIMEOUT_MS = 25 * 60 * 1000;
 const REVIEW_TIMEOUT_MS = 15 * 60 * 1000;
 const FIX_TIMEOUT_MS = 20 * 60 * 1000;
+const PERSPECTIVE_TIMEOUT_MS = 15 * 60 * 1000;
+const REVISE_TIMEOUT_MS = 15 * 60 * 1000;
 
 export type DocRole = "researcher" | "writer" | "reviewer";
 
@@ -302,6 +304,65 @@ function mergeHistory(history: DocFinding[], add: DocFinding[]): DocFinding[] {
   return [...byId.values()].slice(-200);
 }
 
+function headingsOf(markdown: string): string[] {
+  return [...markdown.matchAll(/^#{2,3}\s+(.+)$/gm)].map((m) => m[1].trim());
+}
+
+/** Reviewer personas read the draft independently in parallel; a synthesis agent reports what they share. */
+async function perspectives(paseo: PaseoApi, doc: DocEntry, runId: string): Promise<void> {
+  await progress(doc.slug, runId, "perspectives", "Choosing reader perspectives");
+  await patchDoc(doc.slug, { perspectives: { state: "running", at: new Date().toISOString(), personas: [] } });
+  const subAgentReview = await guidePrompt(/sub-agent review/i);
+  const timeout = { timeoutMs: PERSPECTIVE_TIMEOUT_MS, who: "A perspectives reviewer" };
+  const used: string[] = [];
+  try {
+    const picker = await createAgent(paseo, doc, "reviewer", `Perspectives: ${doc.title}`);
+    used.push(picker);
+    const raw = await runTurnJson(paseo, picker, personasPrompt(subAgentReview), "personas", timeout);
+    const personas = (Array.isArray(raw.personas) ? raw.personas : [])
+      .filter((p): p is { name: string; who: string } => !!p && typeof p.name === "string" && typeof p.who === "string")
+      .slice(0, 6);
+    if (personas.length < 2) throw new Error("Could not choose reader perspectives.");
+    await ensureCurrent(doc.slug, runId);
+    await patchDoc(doc.slug, (d) => (d.perspectives = { state: "running", at: new Date().toISOString(), personas }));
+    await progress(doc.slug, runId, "perspectives", `${personas.length} readers reviewing: ${personas.map((p) => p.name).join(", ")}`);
+
+    const reviews = await Promise.all(
+      personas.map(async (persona) => {
+        const id = await createAgent(paseo, doc, "reviewer", `${persona.name} reads: ${doc.title}`);
+        used.push(id);
+        try {
+          return { ...persona, text: await runTurn(paseo, id, perspectivePrompt(persona), timeout) };
+        } catch (error) {
+          return { ...persona, text: `(This reviewer failed: ${(error as Error).message})` };
+        } finally {
+          await archive(paseo, id);
+        }
+      }),
+    );
+    await ensureCurrent(doc.slug, runId);
+    await progress(doc.slug, runId, "perspectives", "Synthesizing the readers' reviews");
+    const draftText = await readFile(join(doc.dir, "draft.md"), "utf8");
+    const synthesis = (await runTurn(paseo, picker, synthesisPrompt(reviews, headingsOf(draftText)), timeout)).trim();
+    await ensureCurrent(doc.slug, runId);
+    if (!synthesis) throw new Error("The synthesis came back empty.");
+    await writeFile(
+      join(doc.dir, "perspectives.md"),
+      ["# Perspectives review", "", synthesis, "", "---", "", "# Individual reviews", "", ...reviews.map((r) => `## ${r.name}\n\n_${r.who}_\n\n${r.text.replace(/^## /gm, "### ")}\n`)].join("\n"),
+    );
+    await gitCommit(doc.dir, "Perspectives review");
+    await patchDoc(doc.slug, (d) => (d.perspectives = { state: "done", at: new Date().toISOString(), personas, synthesis }));
+  } catch (error) {
+    if (error instanceof Stale) throw error;
+    // The perspectives review is advisory: a failure doesn't block the doc.
+    const message = (error as Error).message;
+    log(doc.slug, `perspectives failed: ${message}`);
+    await patchDoc(doc.slug, (d) => (d.perspectives = { state: "failed", at: new Date().toISOString(), personas: d.perspectives?.personas ?? [], error: message.slice(0, 300) }));
+  } finally {
+    await Promise.all(used.map((id) => archive(paseo, id)));
+  }
+}
+
 type From = "gather" | "draft" | "review";
 
 async function runPipeline(paseo: PaseoApi, slug: string, runId: string, from: From): Promise<void> {
@@ -321,6 +382,8 @@ async function runPipeline(paseo: PaseoApi, slug: string, runId: string, from: F
       const changed = await reviewRound(paseo, doc, runId, n, limit);
       if (!changed) break;
     }
+    doc = await ensureCurrent(slug, runId);
+    await perspectives(paseo, doc, runId);
     doc = await ensureCurrent(slug, runId);
     const forYou = doc.forYou.length;
     await patchDoc(slug, {
@@ -400,7 +463,7 @@ export async function createDoc(paseo: PaseoApi, input: NewDocInput): Promise<{ 
 export async function resumeDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc) return { ok: false, message: "Unknown doc." };
-  if (["gathering", "drafting", "reviewing", "fixing"].includes(doc.stage)) {
+  if (BUSY.includes(doc.stage)) {
     // A run lost to a plugin reload looks busy forever; allow a restart after a while.
     const idleMs = Date.now() - new Date(doc.updatedAt).getTime();
     if (idleMs < DRAFT_TIMEOUT_MS) return { ok: false, message: "Already running." };
@@ -432,6 +495,194 @@ export async function dismissFinding(slug: string, id: string): Promise<{ ok: bo
     d.forYou = d.forYou.filter((f) => f.id !== id);
   });
   return { ok: true, message: "Dismissed; future rounds skip it." };
+}
+
+const BUSY: DocEntry["stage"][] = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "commenting"];
+
+/** True when a doc is mid-step and recently active (a step lost to a plugin reload goes stale). */
+export function isBusy(doc: DocEntry, staleMs = DRAFT_TIMEOUT_MS): boolean {
+  return BUSY.includes(doc.stage) && Date.now() - new Date(doc.updatedAt).getTime() < staleMs;
+}
+
+/** Fix it (for a For-you finding) or Ask the writer (free text). Runs in the background. */
+export async function reviseDoc(
+  paseo: PaseoApi,
+  slug: string,
+  input: { instruction: string; findingId?: string },
+): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc) return { ok: false, message: "Unknown doc." };
+  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
+  if (!existsSync(join(doc.dir, "draft.md"))) return { ok: false, message: "There is no draft yet." };
+  const finding = input.findingId ? doc.forYou.find((f) => f.id === input.findingId) : undefined;
+  if (input.findingId && !finding) return { ok: false, message: "That item is no longer open." };
+  if (!finding && !input.instruction.trim()) return { ok: false, message: "Tell the writer what you want." };
+  const runId = randomUUID();
+  const previousStage = doc.stage === "failed" || doc.stage === "stopped" ? "ready" : doc.stage;
+  const at = new Date().toISOString();
+  await patchDoc(slug, (d) => {
+    d.runId = runId;
+    d.stage = "revising";
+    d.detail = finding ? `Writer fixing: “${finding.quote.slice(0, 60)}”` : "Writer working on your request";
+    d.error = undefined;
+    d.revisions = [...(d.revisions ?? []), { at, instruction: input.instruction, findingId: finding?.id, quote: finding?.quote, state: "running" as const }].slice(-50);
+  });
+  void (async () => {
+    const setRevision = (patch: Record<string, unknown>) =>
+      patchDoc(slug, (d) => {
+        const r = d.revisions?.find((x) => x.at === at);
+        if (r) Object.assign(r, patch);
+      });
+    try {
+      const current = await ensureCurrent(slug, runId);
+      const writer = await ensureWriter(paseo, current);
+      const reply = await runTurn(paseo, writer, revisePrompt({ instruction: input.instruction, finding }), { timeoutMs: REVISE_TIMEOUT_MS, who: "The writer" });
+      await ensureCurrent(slug, runId);
+      const commit = await gitCommit(current.dir, finding ? `Fix it: ${finding.quote.slice(0, 50)}` : `Ask: ${input.instruction.slice(0, 50)}`);
+      const words = wordCount(await readFile(join(current.dir, "draft.md"), "utf8"));
+      await setRevision({ state: "done", reply: reply.slice(0, 4000), commit });
+      await patchDoc(slug, (d) => {
+        d.stage = previousStage === "revising" ? "ready" : previousStage;
+        d.detail = undefined;
+        d.words = words;
+        if (finding) d.forYou = d.forYou.filter((f) => f.id !== finding.id);
+      });
+      await archive(paseo, writer);
+    } catch (error) {
+      if (error instanceof Stale) return;
+      const message = (error as Error).message;
+      await setRevision({ state: "failed", reply: message.slice(0, 500) });
+      await patchDoc(slug, { stage: previousStage === "revising" ? "ready" : previousStage, detail: undefined, error: message.slice(0, 500) });
+    }
+  })();
+  return { ok: true, message: finding ? "The writer is fixing it…" : "Sent to the writer…" };
+}
+
+const GOOGLE_TIMEOUT_MS = 20 * 60 * 1000;
+
+function googleDocId(urlOrId: string | undefined): string | null {
+  if (!urlOrId) return null;
+  const m = /\/document\/d\/([\w-]{20,})/.exec(urlOrId) ?? /^([\w-]{20,})$/.exec(urlOrId.trim());
+  return m ? m[1] : null;
+}
+
+/** Runs one writer step in the background (publish, comments), restoring the stage afterwards. */
+async function writerJob(
+  paseo: PaseoApi,
+  slug: string,
+  stage: DocEntry["stage"],
+  detail: string,
+  work: (doc: DocEntry, writer: string, runId: string) => Promise<void>,
+): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc) return { ok: false, message: "Unknown doc." };
+  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
+  if (!existsSync(join(doc.dir, "draft.md"))) return { ok: false, message: "There is no draft yet." };
+  const runId = randomUUID();
+  await patchDoc(slug, { runId, stage, detail, error: undefined });
+  log(slug, detail);
+  void (async () => {
+    try {
+      const current = await ensureCurrent(slug, runId);
+      const writer = await ensureWriter(paseo, current);
+      await work(current, writer, runId);
+      await ensureCurrent(slug, runId);
+      await patchDoc(slug, { stage: "ready", detail: undefined });
+      await archive(paseo, writer);
+    } catch (error) {
+      if (error instanceof Stale) return;
+      const message = (error as Error).message;
+      console.error(`[docs] ${slug}: ${stage} failed:`, message);
+      await patchDoc(slug, { stage: "ready", detail: undefined, error: message.slice(0, 500) });
+    }
+  })();
+  return { ok: true, message: `${detail}…` };
+}
+
+/** Publish to Google Docs (new doc, or fill the empty existing doc from the brief). Only on the user's click. */
+export async function publishDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (doc?.google) return { ok: false, message: "Already published. Use Process comments to bring in reviewers' feedback." };
+  return writerJob(paseo, slug, "publishing", "Publishing to Google Docs", async (d, writer, runId) => {
+    const existing = googleDocId(d.existingDoc);
+    const raw = await runTurnJson(
+      paseo,
+      writer,
+      publishPrompt({ title: d.title, folderId: settings().docs.driveFolderId.trim(), existingDocId: existing }),
+      // Any object: {"docId", "url"} or {"error"}.
+      "",
+      { timeoutMs: GOOGLE_TIMEOUT_MS, who: "The writer" },
+    );
+    await ensureCurrent(slug, runId);
+    if (typeof raw.error === "string" && raw.error) throw new Error(raw.error);
+    const docId = typeof raw.docId === "string" ? raw.docId : googleDocId(String(raw.url ?? ""));
+    if (!docId) throw new Error("The writer did not report the new doc's ID.");
+    const url = typeof raw.url === "string" && raw.url.startsWith("https://") ? raw.url : `https://docs.google.com/document/d/${docId}/edit`;
+    await patchDoc(slug, { google: { docId, url, publishedAt: new Date().toISOString() } });
+    await gitCommit(d.dir, `Published to Google Docs: ${url}`);
+    await notify("Doc published", `${d.title}: ${url}`, `docs-pub:${slug}`);
+  });
+}
+
+/** Turn open Google Doc comments into suggested edits (or explained non-changes), then pull the text back. */
+export async function processComments(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc?.google) return { ok: false, message: "Publish the doc first." };
+  return writerJob(paseo, slug, "commenting", "Processing Google Doc comments", async (d, writer, runId) => {
+    const processed = (d.comments ?? []).map((c) => c.commentId);
+    const raw = await runTurnJson(paseo, writer, commentsPrompt({ docId: d.google!.docId, processed }), "resolutions", {
+      timeoutMs: GOOGLE_TIMEOUT_MS,
+      who: "The writer",
+    });
+    await ensureCurrent(slug, runId);
+    const at = new Date().toISOString();
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+    const resolutions = (Array.isArray(raw.resolutions) ? raw.resolutions : [])
+      .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+      .map((r) => ({
+        commentId: str(r.commentId) || randomUUID(),
+        author: str(r.author),
+        comment: str(r.comment),
+        quote: str(r.quote),
+        action: r.action === "suggested" ? ("suggested" as const) : ("not-changed" as const),
+        explanation: str(r.explanation),
+        at,
+      }));
+    const all = [...(d.comments ?? []), ...resolutions].slice(-200);
+    await writeFile(join(d.dir, "comments.json"), JSON.stringify(all, null, 2));
+    const words = wordCount(await readFile(join(d.dir, "draft.md"), "utf8"));
+    await gitCommit(d.dir, `Processed ${resolutions.length} comment(s) from Google Docs`);
+    await patchDoc(slug, { comments: all, commentsProcessedAt: at, words });
+    const suggested = resolutions.filter((r) => r.action === "suggested").length;
+    await notify("Comments processed", `${d.title}: ${resolutions.length} comment(s), ${suggested} suggestion(s)`, `docs-com:${slug}:${at}`);
+  });
+}
+
+/** Commits that touched the draft, newest first. */
+export async function draftHistory(slug: string): Promise<Array<{ commit: string; subject: string; at: string }>> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc) return [];
+  const out = await tryRun("git", ["log", "--format=%h%x09%cI%x09%s", "--", "draft.md"], doc.dir);
+  return (out ?? "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [commit, at, ...rest] = line.split("\t");
+      return { commit, at, subject: rest.join("\t") };
+    });
+}
+
+/** Word-level diff of draft.md for one commit ("What changed"). */
+export async function draftDiff(slug: string, commit: string): Promise<string> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc || !/^[0-9a-f]{4,40}$/.test(commit)) return "";
+  const out = await tryRun("git", ["show", "--format=", "--word-diff=plain", "--unified=1", commit, "--", "draft.md"], doc.dir);
+  // Drop the diff header lines; keep hunks.
+  return (out ?? "")
+    .split("\n")
+    .filter((l) => !/^(diff --git|index |--- |\+\+\+ |new file mode)/.test(l))
+    .join("\n")
+    .trim();
 }
 
 export async function readDraft(slug: string): Promise<string | null> {

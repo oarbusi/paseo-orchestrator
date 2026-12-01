@@ -135,3 +135,110 @@ Rules:
 
 Reply in English with a short list: one line per item, "fixed" or "skipped: <why>".`;
 }
+
+export function personasPrompt(subAgentReview: string): string {
+  return `Read brief.md and draft.md in your working directory. You are setting up a perspectives review of the draft, as described by the author:
+
+<sub-agent-review>
+${subAgentReview}
+</sub-agent-review>
+
+Choose four to six perspectives that match this document's real audience (from brief.md). Start from the list above and replace any that do not apply. Do not review the draft yourself.
+
+Reply in English with only a JSON object in a \`\`\`json code block:
+{ "personas": [ { "name": "short label, e.g. Director", "who": "one sentence: who this reader is and what they care about" } ] }`;
+}
+
+export function perspectivePrompt(persona: { name: string; who: string }): string {
+  return `Read draft.md in your working directory as this person, and only as this person:
+
+**${persona.name}**: ${persona.who}
+
+You have not seen any other review. Do not rewrite the document. Reply in English, in markdown, with exactly these sections:
+
+## What I would do after reading it
+## What I still don't know
+## The claim I would challenge
+## The passage that lost me
+(quote it exactly)
+## The ask, as I understood it
+(one sentence; say "unclear" if you can't tell)
+## Sections I used
+(list the headings you actually needed)`;
+}
+
+export function synthesisPrompt(reviews: Array<{ name: string; who: string; text: string }>, headings: string[]): string {
+  return `Several reviewers read draft.md independently, each as a different reader. Their reviews are below. Synthesize them for the author, in this order:
+
+1. Anything two or more reviewers raised independently. This is the highest signal. Report it first and say who raised it.
+2. Anywhere the reviewers understood the document differently from each other. That is where the writing is ambiguous, not where they are wrong.
+3. Any reviewer who could not tell what the document asks them to do.
+4. What to cut, based on which sections no reviewer used. The draft's sections are: ${headings.join("; ") || "(no headings)"}.
+
+Do not rewrite the document and do not resolve the disagreements. Quote the draft where it helps. Reply in English, in markdown, with one "##" heading per numbered part (write "Nothing." under a part with no findings). No preamble.
+
+${reviews.map((r) => `<review reader="${r.name}" who="${r.who.replace(/"/g, "'")}">\n${r.text}\n</review>`).join("\n\n")}`;
+}
+
+export function revisePrompt(input: { instruction: string; finding?: { rule: string; severity: string; quote: string; issue: string; suggestion?: string } }): string {
+  if (input.finding) {
+    const f = input.finding;
+    return `The author wants you to address this review finding in draft.md:
+
+[${f.severity} · ${f.rule}] "${f.quote}": ${f.issue}${f.suggestion ? ` (Reviewer's suggestion: ${f.suggestion})` : ""}
+
+The author's instruction: ${input.instruction.trim() || "Fix it as you see fit, within the rules below."}
+
+Rules: change only what this needs; never invent facts, numbers or names (if the fix needs a fact you don't have, keep or add a [TODO: …] and say so); edit down rather than up; keep the authorship line.
+Reply in English in one or two sentences: what you changed.`;
+  }
+  return `The author says, about draft.md:
+
+${input.instruction.trim()}
+
+If this asks for a change, make it in draft.md. If it is a question, answer it without editing. Never invent facts, numbers or names; keep the authorship line.
+Reply in English, briefly: your answer, or what you changed.`;
+}
+
+export function publishPrompt(input: { title: string; folderId: string; existingDocId: string | null }): string {
+  if (input.existingDocId) {
+    return `Publish draft.md (in your working directory) into an existing Google Doc: ${input.existingDocId}.
+
+1. Find the Google Docs tools with ToolSearch ("google docs read update").
+2. Read the doc with read_doc. If its body already has text beyond a title line, do not change it: reply with {"error": "The existing doc already has content."}.
+3. Otherwise insert the content of draft.md with update_doc (writeControl.writeMode "EDIT"): insert the text at the end of the body, then style "#" lines as TITLE, "##" as HEADING_2, "###" as HEADING_3, list lines as bullets, and **bold** as bold. Remove the markdown markers from the inserted text. Tables may be inserted as plain rows if needed.
+4. Only use read_doc and update_doc. Don't share, move, copy or delete anything.
+
+Reply with only a JSON object in a \`\`\`json code block: {"docId": "...", "url": "https://docs.google.com/document/d/<id>/edit"} or {"error": "..."}`;
+  }
+  return `Publish draft.md (in your working directory) as a new Google Doc.
+
+1. Find the Google Drive create_file tool with ToolSearch ("google drive create file").
+2. Call it once with: title "${input.title.replace(/"/g, "'")}", textContent = the full content of draft.md exactly as it is, contentMimeType "text/markdown"${input.folderId ? `, parentId "${input.folderId}"` : ""}. Leave disableConversionToGoogleType unset, so Drive converts the markdown into a formatted Google Doc.
+3. Google's markdown import leaves literal "**" in table cells. Find the Google Docs update_doc tool with ToolSearch and call it once on the new doc with writeControl {"writeMode": "EDIT"} and one replaceAllText request: containsText {"text": "**", "matchCase": true}, replaceText "".
+4. Don't share, move, copy or delete anything, and don't create more than one file.
+
+Reply with only a JSON object in a \`\`\`json code block: {"docId": "<file id>", "url": "https://docs.google.com/document/d/<file id>/edit"} or {"error": "..."}`;
+}
+
+export function commentsPrompt(input: { docId: string; processed: string[] }): string {
+  return `Process the reviewers' comments on the Google Doc ${input.docId}. This doc was published from draft.md in your working directory.
+
+1. Find the Google Docs tools with ToolSearch ("google docs read update").
+2. Read the doc with read_doc and commentsIncluded: true.
+3. Consider each open (unresolved) comment${input.processed.length ? `, skipping these comment ids, already processed: ${input.processed.join(", ")}` : ""}. Replies in a thread are part of that comment.
+4. For each comment, decide:
+   - If it asks for a change you can make without inventing facts: make it as a suggested edit with update_doc and writeControl {"writeMode": "SUGGEST"} (for example replaceAllText on the exact passage, or deleteContentRange plus insertText at the right indices). Never use EDIT mode here: the author accepts or rejects suggestions.
+   - If it needs facts or a decision only the author has, or you disagree, don't change the doc; explain why.
+   The writing rules still apply: shorter is better, no invented facts, keep the author's voice.
+5. You cannot reply to or resolve comments; the author does that.
+6. Finally, rewrite draft.md as markdown from the doc's current text (the accepted text, not your pending suggestions), so the local draft matches the doc. Keep headings, lists, tables and links.
+
+Reply in English with only a JSON object in a \`\`\`json code block:
+{
+  "resolutions": [
+    { "commentId": "...", "author": "...", "comment": "the comment text (short)", "quote": "the passage it is anchored to (short)", "action": "suggested" | "not-changed", "explanation": "one or two sentences for the author" }
+  ],
+  "pulled": true | false
+}`;
+}

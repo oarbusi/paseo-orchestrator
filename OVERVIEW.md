@@ -10,4 +10,6 @@ Non-epic: triages the top Ready for Work non-epic tickets in board order; Start 
 
 On-call: while you are on call (Mon–Fri 09:00–18:00 or a cover), triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips issues the team already handles, and offers one-click replies, fixes and safe bot-PR merges.
 
-Setup: Paseo 0.17.4+ on macOS with gh and jq. Create agent profiles named Implementer, Reviewer, Researcher and Planner (or map your own names in the plugin settings). For Jira, store a Personal Access Token in the Keychain under the service name paseo-jira. Turn features on or off under Settings → Plugins → Paseo Orchestrator.
+Docs: drafts tech designs, scopes and free-form docs from your thinking and sources, auto-reviews them against the team writing guide (Vale plus the self-review prompt, up to 3 rounds), runs a perspectives review, and hands you only what needs judgment. Publish to Google Docs on click; Process comments turns reviewers' comments into suggested edits.
+
+Setup: Paseo 0.17.4+ on macOS with gh and jq (and vale for the Docs page). Create agent profiles named Implementer, Reviewer, Researcher and Planner, plus Writer for the Docs page (or map your own names in the plugin settings). For Jira, store a Personal Access Token in the Keychain under the service name paseo-jira. Turn features on or off under Settings → Plugins → Paseo Orchestrator.

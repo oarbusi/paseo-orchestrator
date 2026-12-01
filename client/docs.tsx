@@ -4,11 +4,15 @@ import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItem
 import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import {
+  docsCommentsRpc,
   docsCreateRpc,
+  docsPublishRpc,
+  docsDiffRpc,
   docsDismissRpc,
   docsDraftRpc,
+  docsReviseRpc,
   docsHideRpc,
   docsListRpc,
   docsResumeRpc,
@@ -19,7 +23,7 @@ import {
 import { Button, Chip, timeAgo } from "./reviews";
 
 const KEY = ["orchestrator", "docs"];
-const RUNNING = ["gathering", "drafting", "reviewing", "fixing"];
+const RUNNING = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "commenting"];
 const WORDS_PER_MINUTE = 230;
 
 export function useDocs() {
@@ -44,6 +48,14 @@ function stageChip(d: DocItem, theme: PluginTheme): { label: string; color: stri
     case "reviewing":
     case "fixing":
       return { label: `Auto-review ${Math.max(round, 1)}/${d.maxRounds}`, color: theme.colors.accent };
+    case "perspectives":
+      return { label: "Perspectives", color: theme.colors.accent };
+    case "revising":
+      return { label: "Revising", color: theme.colors.accent };
+    case "publishing":
+      return { label: "Publishing", color: theme.colors.accent };
+    case "commenting":
+      return { label: "Processing comments", color: theme.colors.accent };
     case "ready":
       return { label: "Ready for you", color: theme.colors.statusSuccess };
     case "failed":
@@ -81,21 +93,37 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const hideCall = useRpc(docsHideRpc);
   const dismissCall = useRpc(docsDismissRpc);
   const draftCall = useRpc(docsDraftRpc);
+  const diffCall = useRpc(docsDiffRpc);
+  const reviseCall = useRpc(docsReviseRpc);
+  const publishCall = useRpc(docsPublishRpc);
+  const commentsCall = useRpc(docsCommentsRpc);
   const [filter, setFilter] = useState<"active" | "all">("active");
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<Form>(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [draftOpen, setDraftOpen] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [instructions, setInstructions] = useState<Record<string, string>>({});
+  const [ask, setAsk] = useState("");
+  const [diffCommit, setDiffCommit] = useState<string | null>(null);
+  const [showFixLog, setShowFixLog] = useState(false);
+  const [showDraft, setShowDraft] = useState(true);
+
+  const doc = selected ? (data?.items.find((d) => d.slug === selected) ?? null) : null;
   const draftQuery = useQuery({
-    queryKey: [...KEY, "draft", draftOpen],
-    queryFn: () => draftCall({ slug: draftOpen! }),
-    enabled: !!draftOpen,
+    queryKey: [...KEY, "draft", selected, doc?.updatedAt],
+    queryFn: () => draftCall({ slug: selected! }),
+    enabled: !!selected,
+  });
+  const diffQuery = useQuery({
+    queryKey: [...KEY, "diff", selected, diffCommit],
+    queryFn: () => diffCall({ slug: selected!, commit: diffCommit! }),
+    enabled: !!selected && !!diffCommit,
   });
 
   const pad = layout.compact ? 16 : 24;
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
   const body = { color: theme.colors.foreground, fontSize: 14 };
+  const heading = { color: theme.colors.foreground, fontSize: 15, fontWeight: "600" as const };
   const inputStyle = {
     color: theme.colors.foreground,
     backgroundColor: theme.colors.surface0,
@@ -105,18 +133,29 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
     paddingHorizontal: 10,
     paddingVertical: 8,
   };
+  const section = {
+    backgroundColor: theme.colors.surface1,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 12,
+    padding: layout.compact ? 12 : 16,
+    gap: 8,
+  };
 
   const all = data?.items ?? [];
   const items = filter === "active" ? all.filter((d) => !d.hidden) : all;
 
-  async function act(fn: () => Promise<{ ok: boolean; message: string }>) {
+  async function act(fn: () => Promise<{ ok: boolean; message: string }>): Promise<boolean> {
+    let ok = false;
     try {
       const result = await fn();
+      ok = result.ok;
       toast.show(result.message, { variant: result.ok ? "success" : "warning" });
     } catch (e) {
       toast.error((e as Error).message);
     }
     await queryClient.invalidateQueries({ queryKey: KEY });
+    return ok;
   }
 
   async function create() {
@@ -135,7 +174,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
       if (result.ok) {
         setForm(EMPTY_FORM);
         setShowForm(false);
-        if (result.slug) setExpanded((e) => ({ ...e, [result.slug!]: true }));
+        if (result.slug) setSelected(result.slug);
       }
     } catch (e) {
       toast.error((e as Error).message);
@@ -148,7 +187,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
   function field(label: string, value: string, onChange: (v: string) => void, opts: { placeholder?: string; multiline?: number } = {}) {
     return (
       <View style={{ gap: 4 }}>
-        <Text style={{ ...muted, fontWeight: "600" }}>{label}</Text>
+        {label ? <Text style={{ ...muted, fontWeight: "600" }}>{label}</Text> : null}
         <TextInput
           value={value}
           onChangeText={onChange}
@@ -176,7 +215,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
 
   function renderForm() {
     return (
-      <View style={{ backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.accent, borderRadius: 12, padding: layout.compact ? 12 : 16, gap: 12 }}>
+      <View style={{ ...section, borderColor: theme.colors.accent, gap: 12 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>New doc</Text>
         {field("Title", form.title, (title) => setForm((f) => ({ ...f, title })), { placeholder: "e.g. Autogen support for flattened attributes" })}
         {choice("Type", form.type, [["tech-design", "Tech design"], ["scope", "Scope"], ["free-form", "Free-form"]], (type) => setForm((f) => ({ ...f, type })))}
@@ -201,39 +240,42 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
     );
   }
 
-  function renderFinding(d: DocItem, f: DocFindingView) {
-    return (
-      <View key={f.id} style={{ gap: 4, borderLeftWidth: 3, borderLeftColor: severityColor(f, theme), paddingLeft: 10 }}>
-        <Text style={{ ...muted, fontWeight: "600" }}>
-          {f.severity === "blocker" ? "Blocker" : f.severity === "high" ? "High" : f.rule === "claims" ? "Unsupported claim" : f.severity} · {f.rule}
-        </Text>
-        <Text style={{ ...body, fontStyle: "italic" }}>“{f.quote}”</Text>
-        <Text style={body}>{f.issue}</Text>
-        {f.suggestion ? <Text style={muted}>Suggested: {f.suggestion}</Text> : null}
-        <Button theme={theme} label="Dismiss" onPress={() => void act(() => dismissCall({ slug: d.slug, id: f.id }))} />
-      </View>
-    );
+  function sizeLine(d: DocItem): string {
+    const minutes = d.words ? Math.max(1, Math.round(d.words / WORDS_PER_MINUTE)) : null;
+    const over = d.words !== null && d.words > d.targetWords.max;
+    return `${d.words !== null ? `${d.words} words · ${minutes} min read · ` : ""}target ${d.targetWords.min}–${d.targetWords.max}${over ? " (over)" : ""}`;
   }
+
+  function summaryLine(d: DocItem): string | null {
+    if (d.stage !== "ready") return null;
+    if (d.google) {
+      const suggested = d.comments.filter((c) => c.action === "suggested").length;
+      return `Published${d.comments.length ? ` · ${d.comments.length} comment(s) processed, ${suggested} suggestion(s)` : ""}`;
+    }
+    const blockers = d.forYou.filter((f) => f.severity === "blocker").length;
+    const parts = [
+      d.forYou.length ? `${d.forYou.length} item(s) for you${blockers ? ` (${blockers} blocker${blockers === 1 ? "" : "s"})` : ""}` : "No open items",
+      d.perspectives?.state === "done" ? `perspectives from ${d.perspectives.personas.length} readers` : d.perspectives?.state === "failed" ? "perspectives failed" : "",
+    ].filter(Boolean);
+    return parts.join(" · ");
+  }
+
+  // ---------- list ----------
 
   function renderCard(d: DocItem) {
     const chip = stageChip(d, theme);
     const running = RUNNING.includes(d.stage);
-    const open = expanded[d.slug] ?? d.stage === "ready";
-    const minutes = d.words ? Math.max(1, Math.round(d.words / WORDS_PER_MINUTE)) : null;
-    const overTarget = d.words !== null && d.words > d.targetWords.max;
-    const blockers = d.forYou.filter((f) => f.severity === "blocker").length;
+    const summary = summaryLine(d);
     return (
-      <View
+      <Pressable
         key={d.slug}
+        accessibilityRole="button"
+        onPress={() => setSelected(d.slug)}
         style={{
-          backgroundColor: theme.colors.surface1,
-          borderWidth: 1,
+          ...section,
           borderColor: d.stage === "ready" ? theme.colors.statusSuccess : theme.colors.border,
           borderLeftWidth: d.stage === "ready" ? 4 : 1,
           opacity: d.hidden ? 0.6 : 1,
-          borderRadius: 12,
-          padding: layout.compact ? 12 : 16,
-          gap: 8,
         }}
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
@@ -244,67 +286,254 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
             </Text>
             <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{d.title}</Text>
             <Text style={muted}>
-              {d.words !== null ? `${d.words} words · ${minutes} min read · ` : ""}
-              target {d.targetWords.min}–{d.targetWords.max}
-              {overTarget ? " (over)" : ""} · updated {timeAgo(d.updatedAt)}
+              {sizeLine(d)} · updated {timeAgo(d.updatedAt)}
             </Text>
           </View>
           <Chip label={chip.label} color={chip.color} theme={theme} />
         </View>
-
         {running && d.detail ? <Text style={muted}>{d.detail}…</Text> : null}
         {d.stage === "failed" && d.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{d.error}</Text> : null}
-        {d.stage === "ready" ? (
-          <Text style={body}>
-            {d.forYou.length
-              ? `${d.forYou.length} item(s) for you${blockers ? `, ${blockers} blocker(s)` : ""}. Everything else was fixed automatically.`
-              : "No open items. Read the draft and decide what to change."}
-          </Text>
-        ) : null}
+        {summary ? <Text style={body}>{summary}</Text> : null}
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+          <Button theme={theme} primary={d.stage === "ready" && !d.google} label="Open" onPress={() => setSelected(d.slug)} />
+          {d.google ? <Button theme={theme} primary label="Google Doc" onPress={() => void openExternalUrl(d.google!.url)} /> : null}
+          {!running ? <Button theme={theme} label={d.hidden ? "Unhide" : "Hide"} onPress={() => void act(() => hideCall({ slug: d.slug, hidden: !d.hidden }))} /> : null}
+        </View>
+      </Pressable>
+    );
+  }
 
-        {open && d.forYou.length > 0 ? (
-          <View style={{ gap: 10 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>For you</Text>
-            {d.forYou.map((f) => renderFinding(d, f))}
-          </View>
-        ) : null}
+  // ---------- detail ----------
 
-        {open && d.rounds.length > 0 ? (
-          <View style={{ gap: 2 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Auto-review</Text>
-            {d.rounds.map((r) => (
-              <Text key={r.n} style={muted}>
-                Round {r.n}: {r.valeAlerts} Vale, {r.findings} review finding(s), {r.autoFixed} fixed automatically, {r.forYou} for you · {r.words} words
+  function renderFinding(d: DocItem, f: DocFindingView, busy: boolean) {
+    return (
+      <View key={f.id} style={{ gap: 6, borderLeftWidth: 3, borderLeftColor: severityColor(f, theme), paddingLeft: 10 }}>
+        <Text style={{ ...muted, fontWeight: "600" }}>
+          {f.severity === "blocker" ? "Blocker" : f.severity === "high" ? "High" : f.rule === "claims" ? "Unsupported claim" : f.severity} · {f.rule}
+        </Text>
+        <Text style={{ ...body, fontStyle: "italic" }}>“{f.quote}”</Text>
+        <Text style={body}>{f.issue}</Text>
+        {f.suggestion ? <Text style={muted}>Suggested: {f.suggestion}</Text> : null}
+        {field("", instructions[f.id] ?? "", (v) => setInstructions((m) => ({ ...m, [f.id]: v })), {
+          placeholder: f.rule === "claims" ? "e.g. measured in the Nov 2026 run: 42%, source go/link (or: cut it)" : "One line for the writer (optional), e.g. cut it, or move it to Open questions",
+        })}
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          <Button
+            theme={theme}
+            primary
+            label="Fix it"
+            onPress={() => {
+              if (busy) return void toast.show("The doc is busy; wait for the current step.", { variant: "warning" });
+              void act(() => reviseCall({ slug: d.slug, findingId: f.id, instruction: instructions[f.id] ?? "" }));
+            }}
+          />
+          <Button theme={theme} label="Dismiss" onPress={() => void act(() => dismissCall({ slug: d.slug, id: f.id }))} />
+        </View>
+      </View>
+    );
+  }
+
+  function renderDiff(text: string) {
+    // git --word-diff=plain: [-removed-] and {+added+}.
+    const lines = text.split("\n").filter((l) => !l.startsWith("@@"));
+    return (
+      <View style={{ gap: 4 }}>
+        {lines.map((line, i) => {
+          const parts = line.split(/(\[-[\s\S]*?-\]|\{\+[\s\S]*?\+\})/g).filter(Boolean);
+          if (!parts.some((p) => p.startsWith("[-") || p.startsWith("{+"))) return null;
+          return (
+            <Text key={i} style={{ ...body, fontSize: 13 }}>
+              {parts.map((p, j) =>
+                p.startsWith("[-") ? (
+                  <Text key={j} style={{ color: theme.colors.statusDanger, textDecorationLine: "line-through" }}>
+                    {p.slice(2, -2)}
+                  </Text>
+                ) : p.startsWith("{+") ? (
+                  <Text key={j} style={{ color: theme.colors.statusSuccess }}>
+                    {p.slice(2, -2)}
+                  </Text>
+                ) : (
+                  <Text key={j} style={{ color: theme.colors.foregroundMuted }}>
+                    {p}
+                  </Text>
+                ),
+              )}
+            </Text>
+          );
+        })}
+      </View>
+    );
+  }
+
+  function renderDetail(d: DocItem) {
+    const chip = stageChip(d, theme);
+    const running = RUNNING.includes(d.stage);
+    const history = draftQuery.data?.history ?? [];
+    const revisions = [...d.revisions].reverse().slice(0, 5);
+    return (
+      <>
+        <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+          <Button
+            theme={theme}
+            label="← All docs"
+            onPress={() => {
+              setSelected(null);
+              setDiffCommit(null);
+            }}
+          />
+          <View style={{ flex: 1 }} />
+          <Button theme={theme} label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
+        </View>
+
+        <View style={section}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={muted}>
+                {TYPE_LABEL[d.type]}
+                {d.audience ? ` · for ${d.audience}` : ""}
               </Text>
+              <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "600" }}>{d.title}</Text>
+              <Text style={muted}>
+                {sizeLine(d)} · {d.rounds.length} review round{d.rounds.length === 1 ? "" : "s"}
+              </Text>
+            </View>
+            <Chip label={chip.label} color={chip.color} theme={theme} />
+          </View>
+          {running && d.detail ? <Text style={muted}>{d.detail}…</Text> : null}
+          {d.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{d.error}</Text> : null}
+          <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+            {running ? <Button theme={theme} label="Stop" onPress={() => void act(() => stopCall({ slug: d.slug }))} /> : null}
+            {d.stage === "failed" || d.stage === "stopped" ? (
+              <Button theme={theme} primary label="Resume" onPress={() => void act(() => resumeCall({ slug: d.slug }))} />
+            ) : null}
+            {d.stage === "ready" && !d.google ? (
+              <Button theme={theme} primary label="Publish to Google Docs" onPress={() => void act(() => publishCall({ slug: d.slug }))} />
+            ) : null}
+            {d.google ? <Button theme={theme} primary label="Open Google Doc" onPress={() => void openExternalUrl(d.google!.url)} /> : null}
+            {d.google && !running ? <Button theme={theme} label="Process comments" onPress={() => void act(() => commentsCall({ slug: d.slug }))} /> : null}
+            {d.stage === "ready" && !d.google ? <Button theme={theme} label="Run review again" onPress={() => void act(() => resumeCall({ slug: d.slug }))} /> : null}
+            {d.writerId && navigation ? (
+              <Button theme={theme} label="Writer session" onPress={() => navigation.openAgent({ agentId: d.writerId!, focusHost: navigation.supportsFocusHost || undefined })} />
+            ) : null}
+            <Button theme={theme} label="Folder" onPress={() => void openExternalUrl(`file://${d.dir}`)} />
+          </View>
+        </View>
+
+        {d.google ? (
+          <View style={section}>
+            <Text style={heading}>Google Doc comments</Text>
+            <Text style={muted}>
+              Published {timeAgo(d.google.publishedAt)}.{" "}
+              {d.commentsProcessedAt ? `Comments last processed ${timeAgo(d.commentsProcessedAt)}.` : "When reviewers have commented, press Process comments."} The writer makes suggested edits; you accept them and resolve the comments in the doc (the connector can't reply to comments).
+            </Text>
+            {[...d.comments].reverse().map((c) => (
+              <View key={`${c.commentId}-${c.at}`} style={{ gap: 2, borderLeftWidth: 3, borderLeftColor: c.action === "suggested" ? theme.colors.statusSuccess : theme.colors.border, paddingLeft: 10 }}>
+                <Text style={muted}>
+                  {c.author || "Reviewer"} · {c.action === "suggested" ? "suggested edit made" : "not changed"} · {timeAgo(c.at)}
+                </Text>
+                {c.quote ? <Text style={{ ...body, fontStyle: "italic" }}>“{c.quote}”</Text> : null}
+                <Text style={body}>{c.comment}</Text>
+                <Text style={muted}>{c.explanation}</Text>
+              </View>
             ))}
           </View>
         ) : null}
 
-        {draftOpen === d.slug ? (
-          <View style={{ backgroundColor: theme.colors.surface0, borderRadius: 8, padding: 12 }}>
-            {draftQuery.isLoading ? <Text style={muted}>Loading draft…</Text> : <Markdown>{draftQuery.data?.markdown ?? "_No draft yet._"}</Markdown>}
+        {d.forYou.length > 0 ? (
+          <View style={section}>
+            <Text style={heading}>For you ({d.forYou.length})</Text>
+            <Text style={muted}>Never fixed automatically: these need your judgment or facts only you have.</Text>
+            {d.forYou.map((f) => renderFinding(d, f, running))}
           </View>
         ) : null}
 
-        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-          {d.words !== null ? (
-            <Button theme={theme} primary={d.stage === "ready"} label={draftOpen === d.slug ? "Hide draft" : "Read draft"} onPress={() => setDraftOpen(draftOpen === d.slug ? null : d.slug)} />
-          ) : null}
-          {d.forYou.length > 0 || d.rounds.length > 0 ? (
-            <Button theme={theme} label={open ? "Collapse" : "Details"} onPress={() => setExpanded((e) => ({ ...e, [d.slug]: !open }))} />
-          ) : null}
-          {running ? <Button theme={theme} label="Stop" onPress={() => void act(() => stopCall({ slug: d.slug }))} /> : null}
-          {d.stage === "failed" || d.stage === "stopped" ? (
-            <Button theme={theme} primary label="Resume" onPress={() => void act(() => resumeCall({ slug: d.slug }))} />
-          ) : null}
-          {d.stage === "ready" ? <Button theme={theme} label="Run review again" onPress={() => void act(() => resumeCall({ slug: d.slug }))} /> : null}
-          {d.writerId && navigation ? (
-            <Button theme={theme} label="Writer session" onPress={() => navigation.openAgent({ agentId: d.writerId!, focusHost: navigation.supportsFocusHost || undefined })} />
-          ) : null}
-          <Button theme={theme} label="Folder" onPress={() => void openExternalUrl(`file://${d.dir}`)} />
-          {!running ? <Button theme={theme} label={d.hidden ? "Unhide" : "Hide"} onPress={() => void act(() => hideCall({ slug: d.slug, hidden: !d.hidden }))} /> : null}
+        {d.perspectives ? (
+          <View style={section}>
+            <Text style={heading}>Perspectives</Text>
+            {d.perspectives.personas.length ? <Text style={muted}>Readers: {d.perspectives.personas.map((p) => p.name).join(", ")}</Text> : null}
+            {d.perspectives.state === "running" ? <Text style={muted}>Readers are reviewing…</Text> : null}
+            {d.perspectives.state === "failed" ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{d.perspectives.error}</Text> : null}
+            {d.perspectives.synthesis ? <Markdown>{d.perspectives.synthesis}</Markdown> : null}
+            {d.perspectives.state === "done" ? <Text style={muted}>Reported only, never applied. Individual reviews are in perspectives.md.</Text> : null}
+          </View>
+        ) : null}
+
+        <View style={section}>
+          <Text style={heading}>Ask the writer</Text>
+          {field("", ask, setAsk, { placeholder: "e.g. Move the trade-offs table above the design section, or: why did you cut the rollout section?", multiline: 60 })}
+          <Button
+            theme={theme}
+            primary
+            label="Send"
+            onPress={() => {
+              if (running) return void toast.show("The doc is busy; wait for the current step.", { variant: "warning" });
+              void act(() => reviseCall({ slug: d.slug, instruction: ask })).then((ok) => ok && setAsk(""));
+            }}
+          />
+          {revisions.map((r) => (
+            <View key={r.at} style={{ gap: 2, borderLeftWidth: 2, borderLeftColor: theme.colors.border, paddingLeft: 8 }}>
+              <Text style={muted}>
+                {r.quote ? `Fix it: “${r.quote.slice(0, 60)}”` : "You asked"} · {timeAgo(r.at)}
+                {r.state === "running" ? " · working…" : r.state === "failed" ? " · failed" : ""}
+              </Text>
+              {r.instruction ? <Text style={body}>{r.instruction}</Text> : null}
+              {r.reply ? <Markdown>{r.reply}</Markdown> : null}
+            </View>
+          ))}
         </View>
-      </View>
+
+        <View style={section}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Text style={heading}>Draft</Text>
+            <Button theme={theme} label={showDraft ? "Hide" : "Show"} onPress={() => setShowDraft((v) => !v)} />
+          </View>
+          {history.length > 1 ? (
+            <View style={{ gap: 4 }}>
+              <Text style={muted}>What changed:</Text>
+              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                {history.slice(0, -1).map((h) => (
+                  <Button key={h.commit} theme={theme} label={h.subject.slice(0, 40)} primary={diffCommit === h.commit} onPress={() => setDiffCommit(diffCommit === h.commit ? null : h.commit)} />
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {diffCommit ? (
+            <View style={{ backgroundColor: theme.colors.surface0, borderRadius: 8, padding: 12 }}>
+              {diffQuery.isLoading ? <Text style={muted}>Loading changes…</Text> : renderDiff(diffQuery.data?.diff ?? "")}
+            </View>
+          ) : null}
+          {showDraft ? (
+            <View style={{ backgroundColor: theme.colors.surface0, borderRadius: 8, padding: 12 }}>
+              {draftQuery.isLoading ? <Text style={muted}>Loading draft…</Text> : <Markdown>{draftQuery.data?.markdown ?? "_No draft yet._"}</Markdown>}
+            </View>
+          ) : null}
+        </View>
+
+        {d.rounds.length > 0 ? (
+          <View style={section}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+              <Text style={heading}>Auto-review</Text>
+              <Button theme={theme} label={showFixLog ? "Hide fix log" : "Show fix log"} onPress={() => setShowFixLog((v) => !v)} />
+            </View>
+            {d.rounds.map((r) => (
+              <View key={r.n} style={{ gap: 2 }}>
+                <Text style={muted}>
+                  Round {r.n}: {r.valeAlerts} Vale, {r.findings} review finding(s), {r.autoFixed} fixed automatically, {r.forYou} for you · {r.words} words
+                </Text>
+                {showFixLog && r.fixLog ? <Markdown>{r.fixLog}</Markdown> : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </>
+    );
+  }
+
+  if (doc) {
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
+        {renderDetail(doc)}
+      </ScrollView>
     );
   }
 

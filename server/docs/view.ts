@@ -34,6 +34,11 @@ export async function docsList(): Promise<{ items: DocItem[]; valeInstalled: boo
       createdAt: d.createdAt,
       updatedAt: d.updatedAt,
       hidden: !!d.hiddenAt,
+      perspectives: d.perspectives ?? null,
+      revisions: d.revisions ?? [],
+      google: d.google ?? null,
+      comments: d.comments ?? [],
+      commentsProcessedAt: d.commentsProcessedAt ?? null,
     })),
   };
 }

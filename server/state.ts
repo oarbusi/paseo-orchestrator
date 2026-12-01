@@ -178,7 +178,7 @@ export interface OncallState {
 
 export type DocType = "tech-design" | "scope" | "free-form";
 export type DocLength = "short" | "medium" | "long";
-export type DocStage = "gathering" | "drafting" | "reviewing" | "fixing" | "ready" | "failed" | "stopped";
+export type DocStage = "gathering" | "drafting" | "reviewing" | "fixing" | "perspectives" | "ready" | "revising" | "publishing" | "commenting" | "failed" | "stopped";
 export type DocSeverity = "blocker" | "high" | "medium" | "low";
 
 export interface DocFinding {
@@ -234,6 +234,15 @@ export interface DocEntry {
   forYouHistory?: DocFinding[];
   /** Vale alert ids sent to the writer last round, and ones it left unchanged (not sent again). */
   valeSent?: string[];
+  /** Perspectives review: independent reader personas plus a synthesis (reported, never applied). */
+  perspectives?: { state: "running" | "done" | "failed"; at: string; personas: Array<{ name: string; who: string }>; synthesis?: string; error?: string };
+  /** The published Google Doc. */
+  google?: { docId: string; url: string; publishedAt: string };
+  /** Comment resolutions from "Process comments", newest last. */
+  comments?: Array<{ commentId: string; author: string; comment: string; quote: string; action: "suggested" | "not-changed"; explanation: string; at: string }>;
+  commentsProcessedAt?: string;
+  /** Fix it / Ask the writer requests, newest last. */
+  revisions?: Array<{ at: string; instruction: string; findingId?: string; quote?: string; reply?: string; commit?: string; state: "running" | "done" | "failed" }>;
   valeDeclined?: string[];
   words?: number;
   hiddenAt?: string;

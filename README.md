@@ -1,6 +1,6 @@
 # Paseo Orchestrator
 
-A [Paseo](https://paseo.sh) plugin that automates the review and PR work around coding agents, and the team's recurring queues: PR review requests, non-epic tickets, and the HELP on-call rota.
+A [Paseo](https://paseo.sh) plugin that automates the review and PR work around coding agents, and the team's recurring queues (PR review requests, non-epic tickets, and the HELP on-call rota), plus a writing loop for design docs.
 
 The guiding rule: **agents prepare, you decide.** Agents triage, review, draft and fix in isolated worktrees. Anything that touches Jira or GitHub on your behalf (posting a reply, approving, merging) is a button you press, with two narrow, documented exceptions (see [Safety rules](#safety-rules)).
 
@@ -34,7 +34,30 @@ The loop is **off by default** (Settings → Review loop). With it off, plugin-s
 | **PR reviews** | Every 30 min, finds PRs where you (or your team) are requested and reviews the ones written by people, in a worktree. Re-reviews only the new commits when the author pushes. Archives reviewers and worktrees when the PR merges. Bot PRs where you are requested *personally* wait for your notes. | **Draft on GitHub** turns findings into a *pending* review (visible only to you) to edit and submit. |
 | **My PRs** | Lists your open PRs with CI state and unaddressed comments. | **Babysit** a PR opened outside the loop: its first turn is a plan you confirm. |
 | **Non-epic** | Pulls the top 10 Ready for Work non-epic tickets in board order and triages each (quick win / medium / needs detail / non-coding). Shows the PR, whether it is mergeable, and when the Jira ticket is closed. | **Start**: assigns the ticket to you, moves it to In Progress, starts an implementer (a planner first for "needs detail"). |
+| **Docs** | Drafts written docs (tech design, scope, free-form) from your thinking and sources, then auto-reviews them against the writing rules: up to 3 rounds of Vale plus the self-review prompt, fixing craft issues automatically, then a perspectives review by 4–6 reader personas. See [Docs writing loop](#docs-writing-loop). | Blocker/High findings and unsupported claims (**Fix it** / **Dismiss**), **Ask the writer**, **Publish to Google Docs**, **Process comments**. |
 | **On-call** | While you are on call (Mon–Fri 09:00–18:00, or a cover): triages the HELP queue with the team's triage policy, analyzes failing bot PRs and real nightly failures, skips linked issues the team already handles. | Post replies (Jira / GitHub), **Start fix**, **Approve & merge** safe bot PRs, analyze security alerts, manual duties, weekly summary draft. |
+
+### Docs writing loop
+
+```mermaid
+flowchart LR
+  A[New doc form] --> B[Researcher<br/>gathers sources]
+  B --> C[Writer drafts]
+  C --> D[Vale + self-review]
+  D -->|craft, AI tells, structure| E[Writer fixes]
+  E -->|up to 3 rounds| D
+  D -->|clean or 3 rounds| F[Perspectives<br/>4–6 readers + synthesis]
+  F --> G[Ready for you]
+  G -->|Publish| H[Google Doc]
+  H -->|Process comments| I[Suggested edits]
+```
+
+- Each doc is a git repo under `~/Documents/writing-docs/<slug>/`: `brief.md`, `sources.md` (facts with citations), `draft.md`, `reviews/round-N.json`, `perspectives.md`, `comments.json`. One commit per step, so the detail view can show **What changed** per round.
+- The rules live in this repo under [`writing/`](writing/): the team writing guide (its Self-review and Sub-agent review prompts are read at runtime), a condensed Google developer style guide, and a [Vale](https://vale.sh) config with Google's rules plus an `AITells` style (puffery, "it's not X, it's Y", stacked hedges, exchange metaphors). **Keep the repo private:** the writing guide is an internal doc.
+- **Fixed automatically:** Vale warnings, Medium craft and AI-tell findings, structure. **Left to you:** Blocker/High findings (cuts, framing, omissions) and every claim without a source. The writer never invents facts; gaps become `[TODO: …]`.
+- Tech design and scope templates are read live from the team's skills in `skills-repo`. Jira sources are fetched by the plugin with your token.
+- **Publish** creates a Google Doc from the markdown (in My Drive, or the folder in settings), or fills an empty existing doc. **Process comments** reads open comments and makes a *suggested* edit per comment, or explains why not, then pulls the doc text back into `draft.md`. The Google connector can't reply to or resolve comments, so you do that in the doc.
+- The Writer may only edit files in the doc's folder, create one Google Doc, and edit or suggest in Docs. The Researcher and Reviewers only read.
 
 ## Install
 
@@ -56,6 +79,7 @@ The repo is private: ask for access first. Paseo clones it with your own git cre
    | Reviewer | cheap model, **plan** mode | PR reviews and the loop's reviews |
    | Researcher | cheap model, **plan** mode | triage and analysis |
    | Planner | strongest model, high thinking | planning "needs detail" tickets |
+   | Writer | strongest model, medium thinking, **auto** mode | drafting and revising docs (Docs page) |
 
 2. **GitHub**: `gh auth status` must show you logged in.
 3. **Jira** (Non-epic and On-call pages): create a Personal Access Token in Jira (profile → Personal Access Tokens) and store it in the Keychain. The command prompts for the token without echoing it:
@@ -64,7 +88,8 @@ The repo is private: ask for access first. Paseo clones it with your own git cre
    security add-generic-password -s paseo-jira -a "$USER" -w
    ```
 
-4. **Plugin settings** (Settings → Plugins → Paseo Orchestrator → cog): turn features on or off, map your profile names, set where your clones live.
+4. **Docs page**: `brew install vale` (the Google style ships with the plugin). Google Docs/Drive come from your claude.ai connectors, which the Writer uses for publishing and comments.
+5. **Plugin settings** (Settings → Plugins → Paseo Orchestrator → cog): turn features on or off, map your profile names, set where your clones live.
 
 ## Settings
 
@@ -75,8 +100,13 @@ The repo is private: ask for access first. Paseo clones it with your own git cre
 | Loop for sessions I start with the Implementer profile | **off** | Off: only plugin-started agents (or ones labeled `role=implementer`) join the loop. |
 | Non-epic page | on | Acts only when you press Triage or Start. |
 | On-call page | on | Runs only while you mark yourself on call. |
+| Docs page | on | Acts only when you start a doc or press a button. |
 | macOS notifications | on | |
-| Profile names | Implementer / Reviewer / Researcher / Planner | |
+| Profile names | Implementer / Reviewer / Researcher / Planner / Writer | |
+| Writing folder | `~/Documents/writing-docs` | One git repo per doc. |
+| Doc review rounds | 3 | Automatic review-and-fix rounds (1–5). |
+| Google Drive folder for docs | empty (My Drive) | Folder ID for published docs. |
+| Author name for docs | your Jira display name | Used in the authorship line. |
 | Clones directory | `~/Documents/repositories` | Scanned for existing clones; repos added to Paseo are cloned here. |
 | Scratch directory | plugin data dir | Where agents without a checkout run. |
 | Repos without worktrees | `your-org/your-repo` | Too large for worktrees: diff-only reviews, no babysitting. |
@@ -92,6 +122,7 @@ Team-wide values (board, quick filters, component → repo map, on-call hours, t
 - **Approve & merge** only works for bot PRs bucketed `safe`/`easy` with passing CI, re-checked live before approving.
 - Bot and chore PRs requested from your team are left for the HELP rota; PRs from people are reviewed automatically.
 - Branches are always the Jira key.
+- Docs: publishing to Google Docs only happens when you press **Publish**; comment feedback becomes *suggestions* you accept or reject.
 
 ## Cost
 
