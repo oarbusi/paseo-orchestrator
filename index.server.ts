@@ -23,12 +23,16 @@ import {
 } from "./shared/contracts";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
+import { registerDocsHooks } from "./server/docs/hooks";
+import { createDoc, dismissFinding, readDraft, resumeDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
+import { docsList } from "./server/docs/view";
+import { docsCreateRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsStopRpc } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
   const stopSettings = initSettings(server);
-  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server)];
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server), ...registerDocsHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
   // Babysitting watcher: checks watched PRs and sends batched wake-ups (no LLM unless there is work).
@@ -101,6 +105,21 @@ export default function contribute(server: PluginServerContext) {
   server.handle(oncallMergeAllRpc, () => approveAndMergeAllSafe());
   server.handle(oncallDutyRpc, ({ index, done }) => toggleDuty(index, done));
   server.handle(oncallWeeklyRpc, withPaseo((p) => draftWeeklySummary(p)));
+
+  server.handle(docsListRpc, (_input, { paseo }) => {
+    setPaseo(paseo);
+    return docsList();
+  });
+  server.handle(docsCreateRpc, (input, { paseo }) => {
+    setPaseo(paseo);
+    if (!feature("docs")) return { ok: false, message: "The Docs page is turned off in the plugin settings." };
+    return createDoc(paseo, input);
+  });
+  server.handle(docsResumeRpc, ({ slug }, { paseo }) => resumeDoc(paseo, slug));
+  server.handle(docsStopRpc, ({ slug }, { paseo }) => stopDoc(paseo, slug));
+  server.handle(docsHideRpc, ({ slug, hidden }) => setDocHidden(slug, hidden));
+  server.handle(docsDismissRpc, ({ slug, id }) => dismissFinding(slug, id));
+  server.handle(docsDraftRpc, async ({ slug }) => ({ markdown: await readDraft(slug) }));
 
   return () => {
     stopSettings();

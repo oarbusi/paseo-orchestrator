@@ -1,0 +1,12 @@
+extends: existence
+message: "AI tell: stacked hedge '%s'. Commit, or say what you don't know."
+level: warning
+ignorecase: true
+tokens:
+  - (?:could|may|might) potentially
+  - (?:could|may|might) possibly
+  - arguably perhaps
+  - it (?:could|may|might) be (?:argued|said) that
+  - to some extent
+  - in some ways
+  - somewhat arguably

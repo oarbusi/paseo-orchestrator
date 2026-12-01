@@ -176,6 +176,71 @@ export interface OncallState {
   issueHandled?: Record<string, { reason: string | null; at: string }>;
 }
 
+export type DocType = "tech-design" | "scope" | "free-form";
+export type DocLength = "short" | "medium" | "long";
+export type DocStage = "gathering" | "drafting" | "reviewing" | "fixing" | "ready" | "failed" | "stopped";
+export type DocSeverity = "blocker" | "high" | "medium" | "low";
+
+export interface DocFinding {
+  /** Stable across rounds for the same quote and rule, so dismissals stick. */
+  id: string;
+  source: "vale" | "self-review";
+  /** Vale check name, or the self-review rule (cuts, framing, omissions, craft, ai-tells, claims, structure). */
+  rule: string;
+  severity: DocSeverity;
+  quote: string;
+  issue: string;
+  suggestion?: string;
+  line?: number;
+}
+
+export interface DocRound {
+  n: number;
+  at: string;
+  valeAlerts: number;
+  findings: number;
+  autoFixed: number;
+  forYou: number;
+  words: number;
+  /** Commit after this round's fixes. */
+  commit?: string;
+  /** What the writer said it changed. */
+  fixLog?: string;
+}
+
+export interface DocEntry {
+  slug: string;
+  title: string;
+  type: DocType;
+  audience: string;
+  length: DocLength;
+  thinking: string;
+  sources: string[];
+  existingDoc?: string;
+  dir: string;
+  createdAt: string;
+  updatedAt: string;
+  stage: DocStage;
+  /** Human-readable progress, e.g. "Round 2/3: writer fixing 7 items". */
+  detail?: string;
+  error?: string;
+  maxRounds: number;
+  agents: { researcher?: string; writer?: string; reviewers?: string[] };
+  rounds: DocRound[];
+  /** Blocker/High findings and unsupported claims from the latest review: never auto-fixed. */
+  forYou: DocFinding[];
+  dismissed: string[];
+  /** Every For-you finding seen, so dismissed ones can be shown to later reviewers. */
+  forYouHistory?: DocFinding[];
+  /** Vale alert ids sent to the writer last round, and ones it left unchanged (not sent again). */
+  valeSent?: string[];
+  valeDeclined?: string[];
+  words?: number;
+  hiddenAt?: string;
+  /** Bumped on every (re)start; a stale pipeline run stops when it no longer matches. */
+  runId: string;
+}
+
 export interface PollerState {
   /** Keyed by "owner/repo#number". */
   reviewed: Record<string, ReviewedEntry>;
@@ -185,6 +250,8 @@ export interface PollerState {
   calibration: { compared: number; agreed: number };
   nonEpic: NonEpicState;
   oncall: OncallState;
+  /** Docs page, keyed by slug. */
+  docs: Record<string, DocEntry>;
 }
 
 const EMPTY_ONCALL: OncallState = { weeks: [], covers: [], picked: [], help: { items: {} }, jobs: {}, duties: {}, activity: [] };
@@ -200,9 +267,10 @@ export async function loadState(): Promise<PollerState> {
       calibration: parsed.calibration ?? { compared: 0, agreed: 0 },
       nonEpic: { ...EMPTY_NON_EPIC, ...(parsed.nonEpic ?? {}) },
       oncall: { ...EMPTY_ONCALL, ...(parsed.oncall ?? {}) },
+      docs: parsed.docs ?? {},
     };
   } catch {
-    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC }, oncall: { ...EMPTY_ONCALL } };
+    return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC }, oncall: { ...EMPTY_ONCALL }, docs: {} };
   }
 }
 

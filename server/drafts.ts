@@ -4,7 +4,7 @@ import { extractJsonObject } from "./json";
 import { notify } from "./notify";
 import { syncReviewWorktree } from "./poller";
 import { draftReviewPrompt } from "./prompts";
-import { finalAssistantText } from "./review-loop";
+import { runTurn } from "./agent-turn";
 import { loadState, updateEntry } from "./state";
 
 /** How long the reviewer may take to answer the draft request (re-checking new commits takes time). */
@@ -29,29 +29,8 @@ function parseDraft(text: string): { summary: string; comments: DraftComment[] }
   return { summary: typeof parsed.summary === "string" ? parsed.summary : "", comments };
 }
 
-/**
- * Sends a prompt and waits until the reviewer's turn really ends. `run()` also returns when the agent
- * stops on a permission prompt; the plugin answers those for reviewers (read-only policy), so keep
- * waiting instead of reading a half-written answer.
- */
-async function askReviewer(paseo: PaseoApi, agentId: string, prompt: string): Promise<string> {
-  const ref = paseo.agents.ref(agentId);
-  const deadline = Date.now() + DRAFT_TIMEOUT_MS;
-  let result = await ref.run(prompt, { timeoutMs: DRAFT_TIMEOUT_MS });
-  let permissionSince: number | null = null;
-  while (result.status === "permission") {
-    permissionSince = permissionSince ?? Date.now();
-    if (Date.now() - permissionSince > PERMISSION_GRACE_MS) {
-      throw new Error("The reviewer is waiting for a permission it was not granted. Open the review session to answer it, then redraft.");
-    }
-    await new Promise((r) => setTimeout(r, 3000));
-    result = await ref.waitForFinish(Math.max(5_000, deadline - Date.now()));
-    if (result.status !== "permission") permissionSince = null;
-  }
-  if (result.status === "timeout") throw new Error("The reviewer did not answer within 12 minutes. Try again, or open the session to see what it is doing.");
-  if (result.status === "error") throw new Error(`The reviewer failed: ${result.error ?? "unknown error"}`);
-  const text = await finalAssistantText(paseo, agentId, null).catch(() => "");
-  return text || result.lastMessage || "";
+function askReviewer(paseo: PaseoApi, agentId: string, prompt: string): Promise<string> {
+  return runTurn(paseo, agentId, prompt, { timeoutMs: DRAFT_TIMEOUT_MS, who: "The reviewer" });
 }
 
 async function runDraft(

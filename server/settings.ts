@@ -37,7 +37,7 @@ export function scratchDir(): string {
   return dir;
 }
 
-export function profileName(role: "implementer" | "reviewer" | "researcher" | "planner"): string {
+export function profileName(role: "implementer" | "reviewer" | "researcher" | "planner" | "writer"): string {
   return current.profiles[role];
 }
 
@@ -47,4 +47,10 @@ export function worktreesAllowed(nameWithOwner: string): boolean {
 
 export function feature(name: keyof Values["features"]): boolean {
   return current.features[name];
+}
+
+export function writingDir(): string {
+  const dir = expand(current.paths.writingDir || "~/Documents/writing-docs");
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }

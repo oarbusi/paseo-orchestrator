@@ -4,6 +4,7 @@ import { NonEpicScreen, NonEpicSidebarItem } from "./client/nonepic";
 import { OncallScreen, OncallSidebarItem } from "./client/oncall";
 import { ReviewsScreen, ReviewsSidebarItem } from "./client/reviews";
 import { OrchestratorSettings } from "./client/settings";
+import { DocsScreen, DocsSidebarItem } from "./client/docs";
 import { babysitStartRpc, nonEpicTriageRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 
 export default function contribute(client: PluginClientContext) {
@@ -99,7 +100,22 @@ export default function contribute(client: PluginClientContext) {
       openScreen({ screenId: "oncall" });
     },
   });
+  const removeDocsScreen = client.addScreen({ id: "docs", title: "Docs", Component: DocsScreen });
+  const removeDocsSidebar = client.addSidebarHeaderItem({ id: "docs", title: "Docs", Component: DocsSidebarItem });
+  const removeDocsItem = client.addCommandCenterItem({
+    id: "docs",
+    title: "Orchestrator: docs (writing loop)",
+    icon: "FileText",
+    keywords: ["docs", "doc", "write", "writing", "design", "scope", "tech design", "orchestrator"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: "docs" });
+    },
+  });
   return () => {
+    removeDocsScreen();
+    removeDocsSidebar();
+    removeDocsItem();
     removeSettings();
     removeOncallScreen();
     removeOncallSidebar();
