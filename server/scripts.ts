@@ -88,6 +88,7 @@ query($owner:String!,$repo:String!,$number:Int!){
 
 // Replies to a review thread (PRRT_ id) or to a conversation comment (its URL), as the user.
 // Posted right away only when low-risk: "Fixed in <sha>: …" replies and replies on bot threads.
+// Replying on a bot-started thread also resolves it (handled); people's threads stay open.
 // Anything else is saved as a draft for the user to approve on the My PRs page.
 const prReply = String.raw`#!/usr/bin/env bash
 set -euo pipefail
@@ -95,13 +96,14 @@ url="\${1:?usage: pr-reply <pr-url> <thread-id|comment-url> <body>}"
 target="\${2:?missing thread id or comment url}"
 body="\${3:?missing body}"
 post=0
+bot_thread=0
 ctx='{}'
 if [[ "$target" == PRRT_* ]]; then
   info=$(gh api graphql -f thread="$target" -f query='query($thread:ID!){ node(id:$thread){ ... on PullRequestReviewThread { path line first: comments(first:1){ nodes { author { login __typename } } } last: comments(last:1){ nodes { author { login } body } } } } }')
   login=$(jq -r '.data.node.first.nodes[0].author.login // ""' <<<"$info")
   type=$(jq -r '.data.node.first.nodes[0].author.__typename // ""' <<<"$info")
   ctx=$(jq -c '{path: .data.node.path, line: .data.node.line, author: .data.node.last.nodes[0].author.login, snippet: ((.data.node.last.nodes[0].body // "")[0:400])}' <<<"$info")
-  if [[ "$type" == "Bot" || "$login" =~ (\[bot\]$|[Bb]ot$|^svc-) ]]; then post=1; fi
+  if [[ "$type" == "Bot" || "$login" =~ (\[bot\]$|[Bb]ot$|^svc-) ]]; then post=1; bot_thread=1; fi
 fi
 if [[ -n "\${PASEO_FORCE_POST:-}" ]]; then post=1
 elif [[ "$body" =~ ^Fixed\ in\ [0-9a-f]{7,} ]]; then post=1
@@ -122,6 +124,11 @@ if [[ "$target" == PRRT_* ]]; then
 mutation($thread:ID!,$body:String!){
   addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread, body:$body}){comment{url}}
 }' --jq '.data.addPullRequestReviewThreadReply.comment.url'
+  # A bot's thread is handled once answered: resolve it. Threads started by people are left for them.
+  if [[ $bot_thread == 1 ]]; then
+    gh api graphql -f thread="$target" -f query='
+mutation($thread:ID!){ resolveReviewThread(input:{threadId:$thread}){ thread { isResolved } } }' >/dev/null && echo "resolved (bot thread)"
+  fi
 else
   gh pr comment "$url" --body "> Re: $target
 

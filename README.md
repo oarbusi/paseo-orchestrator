@@ -25,7 +25,7 @@ flowchart LR
 - Replies are posted as you only when low-risk: `Fixed in <sha>: <how>` and replies on bot threads. Any other reply (an explanation, an answer, push-back) becomes a **draft on My PRs** for you to edit and post, with a notification. Agent replies carry a hidden marker so they are never confused with your own comments.
 - **Your own comments** on a babysat PR: a comment only you wrote (no one else in the thread, no @mentions) is an instruction for the agent. It does it, then the comment is removed and logged on My PRs ("Your comments handled"). In a discussion with others, the agent replies following the thread.
 - **Stronger model when it matters:** comments that need judgment (questions and design points, a second round on the same thread, changes requested, discussions you're in) first go to a read-only consult on your Planner profile; its guidance rides along in the implementer's wake-up. Nits and suggestion blocks stay with the implementer.
-- Agents only **resolve threads started by bots**; threads from people, including you, get a reply and are left for the commenter.
+- Replying on a **bot-started thread resolves it** automatically (handled). Threads from people, including you, get a reply and are left for the commenter.
 - After 3 pushes in a row without green CI, the implementer stops and you get a notification.
 
 The loop is **off by default** (Settings → Review loop). With it off, plugin-started implementers open their own draft PR once tests pass, and babysitting still applies.

@@ -22,7 +22,7 @@ After you open the draft PR, end your turn. Do not call subscribe_change_request
    Comments from the user who owns this PR (same GitHub account you post with) come in two kinds:
    - \`ownerOnly: true\`: the user wrote it as an instruction or question for you, nobody else is involved. Do what it asks (or answer it in your final message), then run \`${PR_OWNER_DONE} <url> <thread-id or comment nodeId> "<one sentence: what you did>"\` instead of replying: it logs it for the user and removes their comment.
    - \`ownerInThread: true\` or \`fromOwner\` in a discussion with others: reply in the thread following the whole discussion, so the answer makes sense to everyone.
-   Resolving: only threads started by a bot (\`fromBot: true\`) may be resolved, after you handled them: \`${PR_RESOLVE} <thread-id>\`. Never resolve threads started by people, including the user's own; reply and leave them for the original commenter to resolve (the script refuses them anyway). If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
+   Resolving: replying to a thread started by a bot (\`fromBot: true\`) resolves it automatically, so always reply to every bot thread you handle, including "no change needed" with the reason. If a bot thread is still open after you handled it, resolve it with \`${PR_RESOLVE} <thread-id>\`. Never resolve threads started by people, including the user's own; reply and leave them for the original commenter to resolve (the script refuses them anyway). If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
 3. When all checks pass and the PR is still a draft, run \`gh pr ready <url>\`.
 4. When the PR is merged or closed, stop.
 If you receive "CI fix limit reached", stop pushing CI fixes until the user says otherwise.
@@ -342,7 +342,7 @@ export function batchedWakeMessage(input: {
             : "";
       lines.push(`  - @${c.author}${tag} on ${c.where}: ${c.snippet}`);
     }
-    lines.push(`  Get the full list with \`${PR_UNADDRESSED} ${input.url}\`. Reply only with \`${PR_REPLY}\`: "Fixed in <sha>" replies and bot threads post right away, other replies become drafts for the user to approve.`);
+    lines.push(`  Get the full list with \`${PR_UNADDRESSED} ${input.url}\`. Reply only with \`${PR_REPLY}\`: "Fixed in <sha>" replies and bot threads post right away (bot threads are then resolved automatically), other replies become drafts for the user to approve. Reply to every bot thread you handle.`);
   }
   if (input.guidance) lines.push("", "Guidance from a stronger reviewer for the comments that need judgment (follow it unless the code proves it wrong; say so if it is):", input.guidance, "");
   if (input.readyForReview) lines.push(`- Checks are green and the PR is still a draft: mark it ready with \`gh pr ready ${input.url}\`.`);
