@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { META } from "../config";
+import { workspaceForDir } from "../home-workspace";
 import { run, tryRun } from "../exec";
 import { runTurn, runTurnJson } from "../agent-turn";
 import { getTicket, myself } from "../jira";
@@ -67,10 +68,11 @@ async function createAgent(paseo: PaseoApi, doc: DocEntry, docRole: DocRole, tit
   const profile = await findProfile(paseo, name);
   if (!profile) throw new Error(`No agent profile named "${name}" (Settings → Agent profiles).`);
   const meta: DocAgentMeta = { role: "docs", doc: doc.slug, docRole, dir: doc.dir };
-  const agent = await paseo.agents.create({
+  // One workspace per doc (its folder), shared by all of the doc's agents.
+  const workspaceId = await workspaceForDir(paseo, `doc:${doc.slug}`, doc.dir, `Doc: ${doc.title}`.slice(0, 80));
+  const agent = await paseo.workspaces.ref(workspaceId).agents.create({
     config: agentConfigFromProfile(profile),
     title: title.slice(0, 60),
-    cwd: doc.dir,
     labels: { role: `docs-${docRole}` },
     metadata: { [META]: JSON.parse(JSON.stringify(meta)) },
     background: true,

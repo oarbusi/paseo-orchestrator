@@ -1,3 +1,4 @@
+import { homeWorkspace } from "./home-workspace";
 import { profileName, reposDir, scratchDir, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { existsSync } from "node:fs";
@@ -108,9 +109,8 @@ async function launchTriage(
     background: true,
   };
   try {
-    const agent = location.workspaceId
-      ? await paseo.workspaces.ref(location.workspaceId).agents.create(options)
-      : await paseo.agents.create({ ...options, cwd: location.cwd });
+    const workspaceId = location.workspaceId ?? (await homeWorkspace(paseo, "orchestrator"));
+    const agent = await paseo.workspaces.ref(workspaceId).agents.create(options);
     return { agentId: agent.id, workspaceId: location.workspaceId, root: location.root };
   } catch (error) {
     if (location.workspaceId) await disposeTriageWorktree(paseo, location.workspaceId, location.root ?? null, ticket.key);

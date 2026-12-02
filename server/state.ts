@@ -283,6 +283,8 @@ export interface PollerState {
   oncall: OncallState;
   /** Docs page, keyed by slug. */
   docs: Record<string, DocEntry>;
+  /** Workspaces the plugin keeps for grouping agents ("home:oncall", "doc:<slug>", …) → workspace id. */
+  workspaces?: Record<string, string>;
 }
 
 const EMPTY_ONCALL: OncallState = { weeks: [], covers: [], picked: [], help: { items: {} }, jobs: {}, duties: {}, activity: [] };
@@ -299,6 +301,7 @@ export async function loadState(): Promise<PollerState> {
       nonEpic: { ...EMPTY_NON_EPIC, ...(parsed.nonEpic ?? {}) },
       oncall: { ...EMPTY_ONCALL, ...(parsed.oncall ?? {}) },
       docs: parsed.docs ?? {},
+      workspaces: parsed.workspaces ?? {},
     };
   } catch {
     return { reviewed: {}, babysat: {}, calibration: { compared: 0, agreed: 0 }, nonEpic: { ...EMPTY_NON_EPIC }, oncall: { ...EMPTY_ONCALL }, docs: {} };

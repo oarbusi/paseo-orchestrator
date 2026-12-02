@@ -1,3 +1,4 @@
+import { homeWorkspace } from "./home-workspace";
 import { feature, profileName, scratchDir, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { homedir } from "node:os";
@@ -58,7 +59,8 @@ async function launchReviewer(
     const agent = await workspace.agents.create(reviewerOptions(profile, repo, number, prompt(true)));
     return { agentId: agent.id, workspaceId: workspace.id };
   }
-  const agent = await paseo.agents.create({ ...reviewerOptions(profile, repo, number, prompt(false)), cwd: scratchDir() });
+  const home = await homeWorkspace(paseo, "orchestrator");
+  const agent = await paseo.workspaces.ref(home).agents.create(reviewerOptions(profile, repo, number, prompt(false)));
   return { agentId: agent.id };
 }
 

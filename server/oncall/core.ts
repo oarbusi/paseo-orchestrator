@@ -1,6 +1,7 @@
-import { feature, profileName, scratchDir, worktreesAllowed } from "../settings";
+import { feature, profileName, worktreesAllowed } from "../settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { META, ONCALL } from "../config";
+import { homeWorkspace } from "../home-workspace";
 import { run, tryRun } from "../exec";
 import { prReviewStatus, prStatus, runWithStdin, viewerLoginCached } from "../github";
 import {
@@ -47,11 +48,13 @@ async function launchJob(
 ): Promise<void> {
   const profile = await findProfile(paseo, profileName("researcher"));
   if (!profile) throw new Error(`No agent profile named "${profileName("researcher")}".`);
-  const agent = await paseo.agents.create({
+  // All on-call agents live in one pinned "On-call" workspace (background, archived when they finish),
+  // so a session the user unarchives is easy to find there.
+  const workspaceId = await homeWorkspace(paseo, "oncall");
+  const agent = await paseo.workspaces.ref(workspaceId).agents.create({
     config: agentConfigFromProfile(profile),
     title: job.title.slice(0, 60),
     prompt: job.prompt,
-    cwd: scratchDir(),
     labels: { role: "oncall" },
     metadata: { [META]: { role: "oncall-job", job: job.id } },
     background: true,
