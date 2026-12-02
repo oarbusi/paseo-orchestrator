@@ -1,13 +1,20 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { babysitCandidatesRpc, babysitStartRpc, type BabysatItem, type BabysitCandidate } from "../shared/contracts";
+import { babysitCandidatesRpc, babysitStartRpc, repliesDiscardRpc, repliesListRpc, repliesPostRpc, type BabysatItem, type BabysitCandidate } from "../shared/contracts";
 import { Button, Chip, ciChip, timeAgo, useReviews } from "./reviews";
 
 const CANDIDATES_KEY = ["orchestrator", "babysit-candidates"];
+
+const REPLIES_KEY = ["orchestrator", "replies"];
+
+export function useReplies() {
+  const list = useRpc(repliesListRpc);
+  return useQuery({ queryKey: REPLIES_KEY, queryFn: () => list({}), refetchInterval: 60_000 });
+}
 
 function useCandidates() {
   const list = useRpc(babysitCandidatesRpc);
@@ -37,6 +44,25 @@ export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const toast = useToast();
   const [url, setUrl] = useState("");
   const [starting, setStarting] = useState<string | null>(null);
+  const replies = useReplies();
+  const postCall = useRpc(repliesPostRpc);
+  const discardCall = useRpc(repliesDiscardRpc);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [showHandled, setShowHandled] = useState(false);
+
+  async function replyAction(id: string, fn: () => Promise<{ ok: boolean; message: string }>) {
+    setBusy(id);
+    try {
+      const r = await fn();
+      toast.show(r.message, { variant: r.ok ? "success" : "warning" });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(null);
+      await queryClient.invalidateQueries({ queryKey: REPLIES_KEY });
+    }
+  }
 
   const rows = useMemo<Row[]>(() => {
     const babysat = (reviews.data?.babysat ?? []).filter((b) => b.state === "OPEN");
@@ -112,6 +138,49 @@ export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
           }}
         />
       </View>
+
+      {(replies.data?.drafts.length ?? 0) > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>Replies waiting for you ({replies.data!.drafts.length})</Text>
+          <Text style={muted}>The babysitter drafted these; they are posted as you only when you press Post. {'"Fixed in <sha>"'} replies and bot threads are posted automatically.</Text>
+          {replies.data!.drafts.map((d) => (
+            <View key={d.id} style={{ backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.statusWarning, borderLeftWidth: 4, borderRadius: 12, padding: layout.compact ? 12 : 16, gap: 8 }}>
+              <Text style={muted}>
+                {d.label} · {d.where}
+                {d.replyingTo ? ` · replying to @${d.replyingTo}` : ""} · {timeAgo(d.createdAt)}
+              </Text>
+              {d.snippet ? <Text style={{ ...muted, fontStyle: "italic" }}>“{d.snippet.replace(/\s+/g, " ").slice(0, 300)}”</Text> : null}
+              <TextInput
+                value={edits[d.id] ?? d.body}
+                onChangeText={(t) => setEdits((e) => ({ ...e, [d.id]: t }))}
+                multiline
+                style={{ minHeight: 90, color: theme.colors.foreground, backgroundColor: theme.colors.surface0, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, textAlignVertical: "top" }}
+              />
+              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                <Button theme={theme} primary label={busy === d.id ? "Posting…" : "Post"} onPress={() => void replyAction(d.id, () => postCall({ id: d.id, body: edits[d.id] ?? d.body }))} />
+                <Button theme={theme} label="Discard" onPress={() => void replyAction(d.id, () => discardCall({ id: d.id }))} />
+                <Button theme={theme} label="Open PR" onPress={() => void openExternalUrl(d.pr)} />
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {(replies.data?.handled.length ?? 0) > 0 ? (
+        <View style={{ gap: 6 }}>
+          <Button theme={theme} label={showHandled ? "Hide your handled comments" : `Your comments handled (${replies.data!.handled.length})`} onPress={() => setShowHandled((v) => !v)} />
+          {showHandled
+            ? replies.data!.handled.map((h) => (
+                <View key={`${h.pr}-${h.at}`} style={{ gap: 2, borderLeftWidth: 2, borderLeftColor: theme.colors.border, paddingLeft: 8 }}>
+                  <Text style={muted}>
+                    {h.label} · {timeAgo(h.at)} · comment removed from the PR
+                  </Text>
+                  <Markdown>{`> ${h.comment.replace(/\n/g, "\n> ").slice(0, 600)}\n\n**Done:** ${h.done}`}</Markdown>
+                </View>
+              ))
+            : null}
+        </View>
+      ) : null}
 
       {loading ? <Text style={muted}>Loading your PRs…</Text> : null}
       {candidates.error ? <Text style={{ color: theme.colors.statusDanger }}>{(candidates.error as Error).message}</Text> : null}
@@ -200,7 +269,8 @@ function PrCard(props: {
 
 export function MyPrsSidebarItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const { data } = useReviews();
-  const attention = (data?.babysat ?? []).filter(needsYou).length;
+  const replies = useReplies();
+  const attention = (data?.babysat ?? []).filter(needsYou).length + (replies.data?.drafts.length ?? 0);
   return (
     <SidebarRow
       icon="GitBranch"

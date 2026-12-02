@@ -8,6 +8,8 @@ import { localRepoRoot } from "./projects";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { adoptPrompt, batchedWakeMessage, ciLimitMessage } from "./prompts";
 import { loadState, updateState, type BabysatEntry } from "./state";
+import { consultGuidance, judgmentReason } from "./consult";
+import { notifyNewDrafts } from "./replies";
 
 async function sendQueued(paseo: PaseoApi, agentId: string, text: string): Promise<void> {
   const ref = paseo.agents.ref(agentId);
@@ -133,17 +135,34 @@ async function scheduleOrWake(paseo: PaseoApi, entry: BabysatEntry, status: PrSt
   entry.pendingWake = undefined;
   if (!deliver.length) return;
   const newIds = new Set(deliver.filter((t) => t.startsWith("c:")).map((t) => t.slice(2)));
-  await sendQueued(
-    paseo,
-    entry.agentId,
+  const comments = items.filter((i) => newIds.has(i.triggerKey));
+  const message = (guidance: string | null) =>
     batchedWakeMessage({
       url: status.url,
       ciFailing: deliver.some((t) => t.startsWith("ci:")) ? status.headSha : null,
       readyForReview: deliver.some((t) => t.startsWith("ready:")),
-      comments: items.filter((i) => newIds.has(i.triggerKey)),
+      comments,
       totalUnaddressed: items.length,
-    }),
-  );
+      guidance,
+    });
+  // Comments that need judgment go to the strong model first; its guidance rides along in the wake-up.
+  const judgment = comments.flatMap((item) => {
+    const reason = judgmentReason(item, entry.woken ?? []);
+    return reason ? [{ item, reason }] : [];
+  });
+  if (judgment.length) {
+    console.log(`[babysit] consulting the strong model for ${judgment.length} comment(s) on ${status.url}`);
+    const agentId = entry.agentId;
+    void consultGuidance(paseo, agentId, status.url, judgment)
+      .catch((error) => {
+        console.error(`[babysit] consult for ${status.url} failed:`, error);
+        return null;
+      })
+      .then((guidance) => sendQueued(paseo, agentId, message(guidance)))
+      .catch((error) => console.error(`[babysit] wake ${status.url}:`, error));
+  } else {
+    await sendQueued(paseo, entry.agentId, message(null));
+  }
   entry.woken = [...(entry.woken ?? []), ...deliver].slice(-300);
   console.log(`[babysit] woke ${entry.agentId} for ${status.url}: ${deliver.length} trigger(s)`);
 }
@@ -157,6 +176,7 @@ export async function refreshBabysat(paseo: PaseoApi): Promise<void> {
       console.error(`[babysit] ${entry.url}:`, error),
     );
   }
+  await notifyNewDrafts().catch((error) => console.error("[babysit] draft notifications:", error));
 }
 
 export async function listBabysat(): Promise<BabysatEntry[]> {

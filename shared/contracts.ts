@@ -480,3 +480,28 @@ export const docsReviseRpc = defineRpc({
 });
 export const docsPublishRpc = defineRpc({ name: "orchestrator.docs.publish", input: z.object({ slug: z.string() }), output: okMessage });
 export const docsCommentsRpc = defineRpc({ name: "orchestrator.docs.comments", input: z.object({ slug: z.string() }), output: okMessage });
+
+// ---------- Replies (drafts waiting for you, your comments handled) ----------
+
+export const repliesListRpc = defineRpc({
+  name: "orchestrator.replies.list",
+  input: z.object({}),
+  output: z.object({
+    drafts: z.array(
+      z.object({
+        id: z.string(),
+        pr: z.string(),
+        label: z.string(),
+        target: z.string(),
+        body: z.string(),
+        createdAt: z.string(),
+        where: z.string(),
+        replyingTo: z.string().nullable(),
+        snippet: z.string().nullable(),
+      }),
+    ),
+    handled: z.array(z.object({ pr: z.string(), label: z.string(), comment: z.string(), done: z.string(), at: z.string() })),
+  }),
+});
+export const repliesPostRpc = defineRpc({ name: "orchestrator.replies.post", input: z.object({ id: z.string(), body: z.string() }), output: okMessage });
+export const repliesDiscardRpc = defineRpc({ name: "orchestrator.replies.discard", input: z.object({ id: z.string() }), output: okMessage });

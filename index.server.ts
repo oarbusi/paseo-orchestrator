@@ -24,6 +24,9 @@ import {
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
 import { registerDocsHooks } from "./server/docs/hooks";
+import { registerConsultHooks } from "./server/consult";
+import { discardReplyDraft, listReplies, postReplyDraft } from "./server/replies";
+import { repliesDiscardRpc, repliesListRpc, repliesPostRpc } from "./shared/contracts";
 import { createDoc, processComments, publishDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
 import { docsList } from "./server/docs/view";
 import { docsCommentsRpc, docsPublishRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
@@ -32,7 +35,7 @@ export default function contribute(server: PluginServerContext) {
   void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
   const stopSettings = initSettings(server);
-  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server), ...registerDocsHooks(server)];
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server), ...registerDocsHooks(server), ...registerConsultHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
   // Babysitting watcher: checks watched PRs and sends batched wake-ups (no LLM unless there is work).
@@ -111,6 +114,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(oncallDutyRpc, ({ index, done }) => toggleDuty(index, done));
   server.handle(oncallWeeklyRpc, withPaseo((p) => draftWeeklySummary(p)));
 
+  server.handle(repliesListRpc, () => listReplies());
+  server.handle(repliesPostRpc, ({ id, body }) => postReplyDraft(id, body));
+  server.handle(repliesDiscardRpc, ({ id }) => discardReplyDraft(id));
   server.handle(docsListRpc, (_input, { paseo }) => {
     setPaseo(paseo);
     return docsList();

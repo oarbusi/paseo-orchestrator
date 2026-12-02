@@ -22,7 +22,10 @@ flowchart LR
 - An **Implementer** agent works in its own git worktree on a branch named after the Jira key (e.g. `CLOUDP-12345`).
 - After each turn that changes the diff, a **Reviewer** agent with a fresh context reviews it (read-only). Findings go back to the implementer; after 2 rounds without LGTM it stops and waits for you.
 - On LGTM the implementer opens a **draft PR**. The plugin then watches the PR every 5 minutes with plain `gh` calls (no LLM) and wakes the implementer **once per batch**, 5 quiet minutes after the latest change: failing CI (only after the whole run finished), new unaddressed comments, or green checks on a draft.
-- Comment replies read `Fixed in <sha>: <how>` or give a short reason. Agents only **resolve threads started by bots**; threads from people get a reply and are left for the commenter.
+- Replies are posted as you only when low-risk: `Fixed in <sha>: <how>` and replies on bot threads. Any other reply (an explanation, an answer, push-back) becomes a **draft on My PRs** for you to edit and post, with a notification. Agent replies carry a hidden marker so they are never confused with your own comments.
+- **Your own comments** on a babysat PR: a comment only you wrote (no one else in the thread, no @mentions) is an instruction for the agent. It does it, then the comment is removed and logged on My PRs ("Your comments handled"). In a discussion with others, the agent replies following the thread.
+- **Stronger model when it matters:** comments that need judgment (questions and design points, a second round on the same thread, changes requested, discussions you're in) first go to a read-only consult on your Planner profile; its guidance rides along in the implementer's wake-up. Nits and suggestion blocks stay with the implementer.
+- Agents only **resolve threads started by bots**; threads from people, including you, get a reply and are left for the commenter.
 - After 3 pushes in a row without green CI, the implementer stops and you get a notification.
 
 The loop is **off by default** (Settings → Review loop). With it off, plugin-started implementers open their own draft PR once tests pass, and babysitting still applies.
@@ -118,7 +121,8 @@ Team-wide values (board, quick filters, component → repo map, on-call hours, t
 - Agents that review, triage or analyze are **read-only**: plan prompts are refused and only read-only `git` / `gh` commands are allowed (any `gh api` call that sends fields is blocked).
 - Nothing posts to Jira or GitHub without a click, except:
   - the `ai-triage` label after an on-call triage (same as the team workflow);
-  - babysitting replies on **your own** PRs (`Fixed in <sha>: <how>`), and resolving threads **started by bots** (a guard script refuses people's threads).
+  - babysitting replies on **your own** PRs (`Fixed in <sha>: <how>`, replies on bot threads; anything else waits for you as a draft), and resolving threads **started by bots** (a guard script refuses people's threads);
+  - removing **your own** instruction comments once handled (a guard script refuses when anyone else replied, when it @mentions people, or when it is a pending review comment).
 - **Dismiss on GitHub** re-checks that the alert is still open and is the same advisory/rule before dismissing, and uses the comment you reviewed.
 - **Approve & merge** only works for bot PRs bucketed `safe`/`easy` with passing CI, re-checked live before approving.
 - Bot and chore PRs requested from your team are left for the HELP rota; PRs from people are reviewed automatically.

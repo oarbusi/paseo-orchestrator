@@ -148,6 +148,18 @@ export interface UnaddressedItem {
   fromBot: boolean;
   /** The comment (last in the thread) is from the PR owner, i.e. the user, not the agent. */
   fromOwner: boolean;
+  /** Only the user wrote it (no one else, no @mentions): an instruction for the agent, removed once done. */
+  ownerOnly: boolean;
+  /** A discussion with others that the user takes part in. */
+  ownerInThread: boolean;
+  /** Thread id (PRRT_) or conversation comment node id (IC_/PRR_), for pr-owner-done. */
+  nodeId: string;
+  /** Full text of the latest comment (truncated). */
+  body: string;
+  /** Review state for review bodies, e.g. CHANGES_REQUESTED. */
+  state: string | null;
+  /** Number of comments in the thread (1 for conversation items). */
+  count: number;
 }
 
 /** Threads and conversation comments still waiting for a response (see pr-unaddressed). */
@@ -155,8 +167,8 @@ export async function unaddressedItems(url: string): Promise<UnaddressedItem[] |
   const out = await tryRun(PR_UNADDRESSED, [url]);
   if (!out) return null;
   const parsed = JSON.parse(out) as {
-    threads: Array<{ id: string; path?: string; line?: number; fromBot?: boolean; comments: Array<{ author: string; body: string }> }>;
-    conversation: Array<{ id: string; author: string; body: string; fromOwner?: boolean }>;
+    threads: Array<{ id: string; path?: string; line?: number; fromBot?: boolean; ownerOnly?: boolean; ownerInThread?: boolean; comments: Array<{ author: string; body: string }> }>;
+    conversation: Array<{ id: string; nodeId?: string; author: string; body: string; fromOwner?: boolean; ownerOnly?: boolean; state?: string | null }>;
     owner?: string;
   };
   const firstLine = (s: string) => (s.split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 120);
@@ -171,9 +183,15 @@ export async function unaddressedItems(url: string): Promise<UnaddressedItem[] |
         snippet: firstLine(last?.body ?? ""),
         fromBot: Boolean(t.fromBot),
         fromOwner: !!parsed.owner && last?.author === parsed.owner,
+        ownerOnly: Boolean(t.ownerOnly),
+        ownerInThread: Boolean(t.ownerInThread),
+        nodeId: t.id,
+        body: (last?.body ?? "").slice(0, 3000),
+        state: null,
+        count: t.comments.length,
       };
     }),
-    ...parsed.conversation.map((c) => ({ id: c.id, triggerKey: c.id, author: c.author, where: "conversation", snippet: firstLine(c.body), fromBot: false, fromOwner: Boolean(c.fromOwner) })),
+    ...parsed.conversation.map((c) => ({ id: c.id, triggerKey: c.id, author: c.author, where: "conversation", snippet: firstLine(c.body), fromBot: false, fromOwner: Boolean(c.fromOwner), ownerOnly: Boolean(c.ownerOnly), ownerInThread: false, nodeId: c.nodeId ?? c.id, body: c.body.slice(0, 3000), state: c.state ?? null, count: 1 })),
   ];
 }
 

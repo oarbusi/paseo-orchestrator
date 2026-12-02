@@ -1,6 +1,6 @@
 import { MAX_REVIEW_ROUNDS } from "./config";
 import type { WorkDiff } from "./git";
-import { PR_REPLY, PR_RESOLVE, PR_UNADDRESSED } from "./scripts";
+import { PR_OWNER_DONE, PR_REPLY, PR_RESOLVE, PR_UNADDRESSED } from "./scripts";
 
 /** Appended to every implementer session. Describes what happens around it, not how to code. */
 export function implementerInstructions(reviewLoop = true): string {
@@ -16,8 +16,10 @@ After you open the draft PR, end your turn. Do not call subscribe_change_request
 2. Unaddressed comments: run \`${PR_UNADDRESSED} <url>\`. For each thread or conversation item, either:
    - fix it, push, then reply \`Fixed in <short-sha>: <one sentence on how>\`, or
    - reply with a short reason no change is needed.
-   Reply with \`${PR_REPLY} <url> <thread-id-or-comment-url> "<body>"\`, never with \`gh pr comment\` or other tools: the script marks your replies so they are not mistaken for the user's. Push before replying so the SHA exists on the remote.
-   Comments marked \`fromOwner: true\` are from the user who owns this PR (same GitHub account you post with). Treat them as the user's instructions or questions: act on them and reply like any other comment.
+   Reply with \`${PR_REPLY} <url> <thread-id-or-comment-url> "<body>"\`, never with \`gh pr comment\` or other tools: the script marks your replies so they are not mistaken for the user's. "Fixed in <sha>: …" replies and replies on bot threads are posted right away; any other reply is saved as a draft for the user to approve (the script says so), which is expected. Push before replying so the SHA exists on the remote.
+   Comments from the user who owns this PR (same GitHub account you post with) come in two kinds:
+   - \`ownerOnly: true\`: the user wrote it as an instruction or question for you, nobody else is involved. Do what it asks (or answer it in your final message), then run \`${PR_OWNER_DONE} <url> <thread-id or comment nodeId> "<one sentence: what you did>"\` instead of replying: it logs it for the user and removes their comment.
+   - \`ownerInThread: true\` or \`fromOwner\` in a discussion with others: reply in the thread following the whole discussion, so the answer makes sense to everyone.
    Resolving: only threads started by a bot (\`fromBot: true\`) may be resolved, after you handled them: \`${PR_RESOLVE} <thread-id>\`. Never resolve threads started by people, including the user's own; reply and leave them for the original commenter to resolve (the script refuses them anyway). If a comment needs a product or design decision you cannot make, leave it unanswered and list it in your final message for the user.
 3. When all checks pass and the PR is still a draft, run \`gh pr ready <url>\`.
 4. When the PR is merged or closed, stop.
@@ -316,16 +318,28 @@ export function batchedWakeMessage(input: {
   url: string;
   ciFailing: string | null;
   readyForReview: boolean;
-  comments: Array<{ author: string; where: string; snippet: string; fromBot: boolean; fromOwner?: boolean }>;
+  comments: Array<{ author: string; where: string; snippet: string; fromBot: boolean; fromOwner?: boolean; ownerOnly?: boolean; ownerInThread?: boolean; nodeId?: string }>;
+  /** Guidance from the strong consult for judgment items (markdown), if it ran. */
+  guidance?: string | null;
   totalUnaddressed: number;
 }): string {
   const lines: string[] = [`PR update for ${input.url} (batched):`];
   if (input.ciFailing) lines.push(`- CI is failing on ${input.ciFailing.slice(0, 7)}. Inspect with \`gh pr checks ${input.url}\` and fix the root cause.`);
   if (input.comments.length) {
     lines.push(`- ${input.comments.length} new comment(s) need a response${input.totalUnaddressed > input.comments.length ? ` (${input.totalUnaddressed} unaddressed in total)` : ""}:`);
-    for (const c of input.comments.slice(0, 15)) lines.push(`  - @${c.author}${c.fromBot ? " (bot)" : c.fromOwner ? " (the user, PR owner)" : ""} on ${c.where}: ${c.snippet}`);
-    lines.push(`  Get the full list with \`${PR_UNADDRESSED} ${input.url}\`.`);
+    for (const c of input.comments.slice(0, 15)) {
+      const tag = c.fromBot
+        ? " (bot)"
+        : c.ownerOnly
+          ? ` (the user's instruction for you: do it, then \`${PR_OWNER_DONE} ${input.url} ${c.nodeId} "<what you did>"\` instead of replying)`
+          : c.fromOwner || c.ownerInThread
+            ? " (discussion the user is in: reply following the whole thread)"
+            : "";
+      lines.push(`  - @${c.author}${tag} on ${c.where}: ${c.snippet}`);
+    }
+    lines.push(`  Get the full list with \`${PR_UNADDRESSED} ${input.url}\`. Reply only with \`${PR_REPLY}\`: "Fixed in <sha>" replies and bot threads post right away, other replies become drafts for the user to approve.`);
   }
+  if (input.guidance) lines.push("", "Guidance from a stronger reviewer for the comments that need judgment (follow it unless the code proves it wrong; say so if it is):", input.guidance, "");
   if (input.readyForReview) lines.push(`- Checks are green and the PR is still a draft: mark it ready with \`gh pr ready ${input.url}\`.`);
   lines.push("Follow the PR follow-up protocol from your instructions, then end your turn.");
   return lines.join("\n");
