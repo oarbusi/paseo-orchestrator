@@ -1,7 +1,7 @@
 import { profileName, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { MAX_CI_FIX_ATTEMPTS, META, CI_FAILURE_MAX_WAIT_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "./config";
-import { run } from "./exec";
+import { run, tryRun } from "./exec";
 import { prStatus, unaddressedCount, unaddressedItems, viewerLogin, type PrStatus, type UnaddressedItem } from "./github";
 import { notify } from "./notify";
 import { localRepoRoot } from "./projects";
@@ -59,6 +59,7 @@ export async function trackImplementerPr(
     updatedAt: new Date().toISOString(),
     woken: existing?.woken,
     pendingWake: existing?.pendingWake,
+    pushCommand: existing?.pushCommand !== undefined ? existing.pushCommand : await pushCommandFor(paseo, agent, status),
     // Keep the first time this commit was seen failing; reset when the commit changes or CI recovers.
     ciFailingSince:
       status.ci !== "FAILURE"
@@ -86,6 +87,27 @@ export async function trackImplementerPr(
     state.babysat[agent.id] = entry;
   });
   return entry;
+}
+
+/**
+ * When the agent's worktree is on a differently named local branch than the PR's head branch, the
+ * exact command to push to the PR; null when a plain push works. Undefined result = unknown (retry later).
+ */
+async function pushCommandFor(
+  paseo: PaseoApi,
+  agent: { id: string; cwd: string; workspaceId: string | null },
+  status: PrStatus,
+): Promise<string | null | undefined> {
+  if (!status.headRef) return undefined;
+  let dir = agent.cwd;
+  if (!dir) {
+    const snapshot = await paseo.agents.ref(agent.id).refresh().catch(() => null);
+    dir = snapshot?.agent.cwd ?? "";
+  }
+  if (!dir) return undefined;
+  const local = (await tryRun("git", ["rev-parse", "--abbrev-ref", "HEAD"], dir))?.trim();
+  if (!local || local === "HEAD") return undefined;
+  return local === status.headRef ? null : `git push origin HEAD:${status.headRef}`;
 }
 
 /** Things the agent should act on right now, keyed so each is delivered once. */
@@ -144,6 +166,7 @@ async function scheduleOrWake(paseo: PaseoApi, entry: BabysatEntry, status: PrSt
       comments,
       totalUnaddressed: items.length,
       guidance,
+      pushCommand: entry.pushCommand ?? null,
     });
   // Comments that need judgment go to the strong model first; its guidance rides along in the wake-up.
   const judgment = comments.flatMap((item) => {
@@ -222,10 +245,13 @@ export async function adoptPr(paseo: PaseoApi, rawUrl: string): Promise<{ starte
     },
   });
   const unaddressed = await unaddressedCount(url);
+  // Paseo renames the local branch (e.g. "-1") when the PR branch is checked out in another worktree.
+  const local = workspace.directory ? (await tryRun("git", ["rev-parse", "--abbrev-ref", "HEAD"], workspace.directory))?.trim() : undefined;
+  const pushCommand = local && status.headRef && local !== status.headRef ? `git push origin HEAD:${status.headRef}` : null;
   const agent = await workspace.agents.create({
     config: agentConfigFromProfile(profile),
     title: `Babysit: ${repo.split("/")[1]}#${num}`.slice(0, 60),
-    prompt: adoptPrompt({ url, title: status.title, ci: status.ci, unaddressed }),
+    prompt: adoptPrompt({ url, title: status.title, ci: status.ci, unaddressed, pushCommand, headRef: status.headRef }),
     labels: { role: "implementer" },
     metadata: { [META]: { role: "implementer", stage: "approved", rounds: 0, adopted: true } },
   });

@@ -14,6 +14,8 @@ export interface PrStatus {
   state: PrState;
   isDraft: boolean;
   headSha: string;
+  /** The PR's head branch name on origin. */
+  headRef: string;
   ci: CiState;
   /** True while any check is still queued or running (CI can already be FAILURE while others run). */
   ciRunning: boolean;
@@ -49,7 +51,7 @@ export function rollupRunning(items: RollupItem[] | null | undefined): boolean {
   });
 }
 
-const FIELDS = "url,number,title,state,isDraft,headRefOid,statusCheckRollup,headRepository";
+const FIELDS = "url,number,title,state,isDraft,headRefOid,headRefName,statusCheckRollup,headRepository";
 
 function toStatus(view: {
   url: string;
@@ -58,6 +60,7 @@ function toStatus(view: {
   state: string;
   isDraft: boolean;
   headRefOid: string;
+  headRefName?: string;
   statusCheckRollup?: RollupItem[];
 }): PrStatus {
   const match = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(view.url);
@@ -69,6 +72,7 @@ function toStatus(view: {
     state: (["OPEN", "MERGED", "CLOSED"].includes(view.state) ? view.state : "UNKNOWN") as PrState,
     isDraft: view.isDraft,
     headSha: view.headRefOid,
+    headRef: view.headRefName ?? "",
     ci: rollupCi(view.statusCheckRollup),
     ciRunning: rollupRunning(view.statusCheckRollup),
   };

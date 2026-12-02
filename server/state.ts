@@ -58,6 +58,11 @@ export interface BabysatEntry {
   ciFailingSince?: { sha: string; at: string };
   /** Actionable triggers already delivered to the agent (e.g. "ci:<sha>", "c:<comment id>", "ready:<sha>"). */
   woken?: string[];
+  /**
+   * How to push when the worktree's local branch differs from the PR's head branch (Paseo renames
+   * the local branch, e.g. "-1", when the PR branch is checked out in another worktree). null = plain push.
+   */
+  pushCommand?: string | null;
   /** Triggers waiting for the quiet period to end before one batched wake-up. */
   pendingWake?: { first: string; last: string; triggers: string[] };
 }

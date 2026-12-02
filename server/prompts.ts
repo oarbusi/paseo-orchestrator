@@ -9,6 +9,8 @@ export function implementerInstructions(reviewLoop = true): string {
     : `When the change is complete and the focused tests pass, commit following the repository's conventions, push the branch, and open a draft PR with \`gh pr create --draft\` (follow the PR template if there is one).`;
   return `# PR follow-up (paseo-orchestrator)
 
+The user authorizes you to commit and push to this task's own branch (the PR's head branch), and only that branch, to implement the change, fix CI and address review comments. Never force-push, never push to other branches, never rewrite history that is already on the remote.
+
 ${opening}
 
 After you open the draft PR, end your turn. Do not call subscribe_change_request: the orchestrator watches the PR and messages you, batched a few minutes after things settle, when CI fails, comments need a response, or a draft has green checks. On each wake-up:
@@ -181,9 +183,10 @@ export function ciLimitMessage(url: string, attempts: number): string {
   return `CI fix limit reached for ${url}: ${attempts} pushes in a row have not turned the checks green. Stop pushing CI fixes. Summarize for the user what is failing, what you tried, and whether you think the failure is caused by this change or by the environment (flaky tests, quotas, infrastructure). Keep answering review comments as usual, but do not push further CI fixes until the user tells you to continue.`;
 }
 
-export function adoptPrompt(input: { url: string; title: string; ci: string; unaddressed: number | null }): string {
+export function adoptPrompt(input: { url: string; title: string; ci: string; unaddressed: number | null; pushCommand: string | null; headRef: string }): string {
   return `You are taking over babysitting of an existing pull request: ${input.url} ("${input.title}").
-Your working directory is a worktree checked out on the PR's branch, tracking it on origin.
+Your working directory is a worktree on the PR's branch \`${input.headRef}\`.${input.pushCommand ? ` Your local branch has a different name (the PR branch is checked out elsewhere), so always push with exactly \`${input.pushCommand}\`, never a plain \`git push\`.` : ""}
+After the user confirms the plan, you are authorized to commit and push to the PR's branch \`${input.headRef}\` (and only that branch; never force-push) and to reply as described in your instructions.
 
 Current state: checks ${input.ci.toLowerCase()}, ${input.unaddressed ?? "unknown"} unaddressed comment(s).
 
@@ -321,6 +324,8 @@ export function batchedWakeMessage(input: {
   comments: Array<{ author: string; where: string; snippet: string; fromBot: boolean; fromOwner?: boolean; ownerOnly?: boolean; ownerInThread?: boolean; nodeId?: string }>;
   /** Guidance from the strong consult for judgment items (markdown), if it ran. */
   guidance?: string | null;
+  /** Exact push command when the local branch name differs from the PR's head branch. */
+  pushCommand?: string | null;
   totalUnaddressed: number;
 }): string {
   const lines: string[] = [`PR update for ${input.url} (batched):`];
@@ -341,6 +346,11 @@ export function batchedWakeMessage(input: {
   }
   if (input.guidance) lines.push("", "Guidance from a stronger reviewer for the comments that need judgment (follow it unless the code proves it wrong; say so if it is):", input.guidance, "");
   if (input.readyForReview) lines.push(`- Checks are green and the PR is still a draft: mark it ready with \`gh pr ready ${input.url}\`.`);
+  lines.push(
+    input.pushCommand
+      ? `Push with exactly \`${input.pushCommand}\` (your local branch name differs from the PR's branch); you are authorized to push there, never force-push.`
+      : "You are authorized to commit and push to this PR's branch (never force-push).",
+  );
   lines.push("Follow the PR follow-up protocol from your instructions, then end your turn.");
   return lines.join("\n");
 }
