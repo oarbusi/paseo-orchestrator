@@ -146,6 +146,8 @@ export interface UnaddressedItem {
   where: string;
   snippet: string;
   fromBot: boolean;
+  /** The comment (last in the thread) is from the PR owner, i.e. the user, not the agent. */
+  fromOwner: boolean;
 }
 
 /** Threads and conversation comments still waiting for a response (see pr-unaddressed). */
@@ -154,7 +156,8 @@ export async function unaddressedItems(url: string): Promise<UnaddressedItem[] |
   if (!out) return null;
   const parsed = JSON.parse(out) as {
     threads: Array<{ id: string; path?: string; line?: number; fromBot?: boolean; comments: Array<{ author: string; body: string }> }>;
-    conversation: Array<{ id: string; author: string; body: string }>;
+    conversation: Array<{ id: string; author: string; body: string; fromOwner?: boolean }>;
+    owner?: string;
   };
   const firstLine = (s: string) => (s.split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 120);
   return [
@@ -167,9 +170,10 @@ export async function unaddressedItems(url: string): Promise<UnaddressedItem[] |
         where: t.path ? `${t.path}${t.line ? `:${t.line}` : ""}` : "thread",
         snippet: firstLine(last?.body ?? ""),
         fromBot: Boolean(t.fromBot),
+        fromOwner: !!parsed.owner && last?.author === parsed.owner,
       };
     }),
-    ...parsed.conversation.map((c) => ({ id: c.id, triggerKey: c.id, author: c.author, where: "conversation", snippet: firstLine(c.body), fromBot: false })),
+    ...parsed.conversation.map((c) => ({ id: c.id, triggerKey: c.id, author: c.author, where: "conversation", snippet: firstLine(c.body), fromBot: false, fromOwner: Boolean(c.fromOwner) })),
   ];
 }
 
