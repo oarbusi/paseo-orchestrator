@@ -186,7 +186,10 @@ async function notifyRequestedReview(
   await notify("PR review ready", `${label}: suggests ${action.toLowerCase().replace("_", " ")}`, `review:${agent.id}:${turnId}`);
 }
 
-/** Read-only agents (reviewers, triage): refuse plan prompts and anything but read-only git/gh commands. */
+/** Read-only tools of the Jira MCP that this plugin injects into agents. */
+const JIRA_READ_TOOL = /(^|_)jira_(get_ticket|linked_tickets|search)($|_)/;
+
+/** Read-only agents (reviewers, triage): refuse plan prompts and anything but read-only git/gh commands and Jira reads. */
 export async function answerReadOnly(paseo: PaseoApi, agentId: string, req: AgentPermissionRequest): Promise<void> {
   const ref = paseo.agents.ref(agentId);
   if (req.kind === "plan") {
@@ -197,10 +200,13 @@ export async function answerReadOnly(paseo: PaseoApi, agentId: string, req: Agen
     return;
   }
   const command = typeof req.input?.command === "string" ? req.input.command.trim() : null;
+  const toolName = (typeof req.name === "string" ? req.name : "").toLowerCase().replace(/[^a-z0-9]+/g, "_");
   const readOnly =
-    command !== null &&
-    !/[;&|`$><]/.test(command) &&
-    /^(git (-C \S+ )?(diff|log|show|status|blame|merge-base|rev-parse|ls-files|grep)|gh pr (view|diff|checks)|gh (issue|run|release) view|gh run list|gh repo view|gh api (?!.*-X)(?!.*--method)(?!.*-f )(?!.*-F )|ls|cat|head|tail|wc|rg|grep)\b/.test(command);
+    (command !== null &&
+      !/[;&|`$><]/.test(command) &&
+      /^(git (-C \S+ )?(diff|log|show|status|blame|merge-base|rev-parse|ls-files|grep)|gh pr (view|diff|checks)|gh (issue|run|release) view|gh run list|gh repo view|gh api (?!.*-X)(?!.*--method)(?!.*-f )(?!.*-F )|ls|cat|head|tail|wc|rg|grep)\b/.test(command)) ||
+    // The Jira MCP is ours and only exposes GET-based tools; allow it past the shell allowlist.
+    JIRA_READ_TOOL.test(toolName);
   await ref.respondToPermission({
     requestId: req.id,
     response: readOnly
