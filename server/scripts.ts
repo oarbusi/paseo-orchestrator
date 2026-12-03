@@ -1,6 +1,7 @@
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { STATE_DIR } from "./config";
+import { JIRA_BASE, JIRA_KEYCHAIN_SERVICE, JIRA_PROJECTS, STATE_DIR } from "./config";
+import { JIRA_MCP_SERVER } from "./jira-mcp-source";
 
 /** Helper scripts are written to disk on startup so agents can run them by absolute path. */
 export const BIN_DIR = join(STATE_DIR, "bin");
@@ -8,6 +9,8 @@ export const PR_UNADDRESSED = join(BIN_DIR, "pr-unaddressed");
 export const PR_REPLY = join(BIN_DIR, "pr-reply");
 export const PR_RESOLVE = join(BIN_DIR, "pr-resolve");
 export const PR_OWNER_DONE = join(BIN_DIR, "pr-owner-done");
+/** Read-only Jira MCP server (stdio), injected into every agent. */
+export const JIRA_MCP = join(BIN_DIR, "jira-mcp.mjs");
 /** Replies waiting for the user's approval (written by pr-reply). */
 export const REPLY_DRAFTS_DIR = join(STATE_DIR, "reply-drafts");
 /** Log of the user's own comments the agent handled and removed (written by pr-owner-done). */
@@ -210,4 +213,18 @@ export async function installScripts(): Promise<void> {
     await writeFile(path, content.replace(/\\\$\{/g, "${").replaceAll("MARKER", REPLY_MARKER).replaceAll("SINCE", MARKER_SINCE).replaceAll("__DRAFTS__", REPLY_DRAFTS_DIR).replaceAll("__STATEDIR__", STATE_DIR));
     await chmod(path, 0o755);
   }
+  await writeFile(
+    JIRA_MCP,
+    JIRA_MCP_SERVER.replaceAll("__BASE__", JIRA_BASE)
+      .replaceAll("__SERVICE__", JIRA_KEYCHAIN_SERVICE)
+      .replaceAll("__PROJECTS__", JSON.stringify(JIRA_PROJECTS)),
+  );
+  await chmod(JIRA_MCP, 0o755);
+}
+
+let installed: Promise<void> | null = null;
+/** Installs the helper scripts once; hooks await this so the MCP file exists before an agent opens. */
+export function ensureScripts(): Promise<void> {
+  installed ??= installScripts();
+  return installed;
 }

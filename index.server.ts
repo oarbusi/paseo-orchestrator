@@ -5,7 +5,8 @@ import { getPaseo, setPaseo } from "./server/runtime";
 import { feature, initSettings } from "./server/settings";
 import { refreshBabysat } from "./server/babysit";
 import { WATCH_INTERVAL_MS } from "./server/config";
-import { installScripts } from "./server/scripts";
+import { ensureScripts } from "./server/scripts";
+import { registerJiraMcpHooks } from "./server/jira-mcp";
 import { listReviews, markSeen, setHidden } from "./server/reviews";
 import { nonEpicHideRpc, nonEpicRetriageRpc, nonEpicStartRpc, nonEpicTriageRpc, nonEpicViewRpc, hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 import { startDraft } from "./server/drafts";
@@ -32,10 +33,10 @@ import { docsList } from "./server/docs/view";
 import { docsCommentsRpc, docsPublishRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
-  void installScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
+  void ensureScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
 
   const stopSettings = initSettings(server);
-  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server), ...registerDocsHooks(server), ...registerConsultHooks(server)];
+  const removers = [...registerReviewLoop(server), ...registerWorktreeSkills(server), ...registerNonEpicHooks(server), ...registerOncallHooks(server), ...registerDocsHooks(server), ...registerConsultHooks(server), ...registerJiraMcpHooks(server)];
   void backfillPaseoWorktrees().catch((error) => console.error("[worktree-skills] backfill failed:", error));
   const stopPoller = startPoller();
   // Babysitting watcher: checks watched PRs and sends batched wake-ups (no LLM unless there is work).

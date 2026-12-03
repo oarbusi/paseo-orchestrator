@@ -49,6 +49,8 @@ export function isBotAuthor(login: string, type?: string): boolean {
 /** Jira (Data Center). The PAT lives in the macOS Keychain under this service name. */
 export const JIRA_BASE = "https://jira.mongodb.org";
 export const JIRA_KEYCHAIN_SERVICE = "paseo-jira";
+/** Projects the agents' read-only Jira MCP is allowed to see. Enforced server-side. */
+export const JIRA_PROJECTS = ["CLOUDP", "HELP"] as const;
 
 /** Non-epic weeks: board, quick filter and column to pull from, and how many tickets to triage. */
 export const NON_EPIC = {
