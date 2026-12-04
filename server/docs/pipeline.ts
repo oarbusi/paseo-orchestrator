@@ -1,7 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { META } from "../config";
 import { workspaceForDir } from "../home-workspace";
@@ -13,7 +13,7 @@ import { agentConfigFromProfile, findProfile } from "../profiles";
 import { profileName, settings, writingDir } from "../settings";
 import { loadState, updateState, type DocEntry, type DocFinding, type DocLength, type DocRound, type DocSeverity, type DocType } from "../state";
 import { gitCommit, guidePrompt, rulesDir, slugify, templateFor, wordCount } from "./files";
-import { briefMarkdown, commentsPrompt, publishPrompt, draftPrompt, fixPrompt, gatherPrompt, personasPrompt, perspectivePrompt, revisePrompt, selfReviewPrompt, synthesisPrompt } from "./prompts";
+import { briefMarkdown, commentsPrompt, importPrompt, publishPrompt, pullPrompt, draftPrompt, fixPrompt, gatherPrompt, personasPrompt, perspectivePrompt, revisePrompt, selfReviewPrompt, synthesisPrompt } from "./prompts";
 import { runVale, type ValeAlert } from "./vale";
 
 const GATHER_TIMEOUT_MS = 20 * 60 * 1000;
@@ -35,6 +35,15 @@ export interface DocAgentMeta {
 
 function log(slug: string, step: string): void {
   console.log(`[docs] ${slug}: ${step}`);
+}
+
+/** What draft.md was when its changes were last suggested to the Google Doc. */
+const LAST_SUGGESTED = "last-suggested.md";
+
+/** Record the current draft as already suggested, so later runs only push what changed since. */
+async function markSuggested(dir: string): Promise<void> {
+  const text = await readFile(join(dir, "draft.md"), "utf8").catch(() => null);
+  if (text !== null) await writeFile(join(dir, LAST_SUGGESTED), text);
 }
 
 class Stale extends Error {}
@@ -221,6 +230,36 @@ async function draft(paseo: PaseoApi, doc: DocEntry, runId: string): Promise<voi
   await gitCommit(doc.dir, "First draft");
 }
 
+/**
+ * Pick up an existing Google Doc: its current content becomes draft.md, so the review loop improves
+ * the doc the author already has instead of writing a new one. Returns false when the doc is empty;
+ * then it stays a publish target and the writer drafts from scratch.
+ */
+async function importExistingDoc(paseo: PaseoApi, doc: DocEntry, runId: string): Promise<boolean> {
+  const docId = googleDocId(doc.existingDoc);
+  if (!docId) return false;
+  await progress(doc.slug, runId, "drafting", "Picking up the existing Google Doc");
+  const writer = await ensureWriter(paseo, doc);
+  await runTurn(paseo, writer, importPrompt({ docId }), { timeoutMs: GOOGLE_TIMEOUT_MS, who: "The writer" });
+  await ensureCurrent(doc.slug, runId);
+  const path = join(doc.dir, "draft.md");
+  const text = existsSync(path) ? await readFile(path, "utf8") : "";
+  if (wordCount(text) < 5) {
+    await rm(path, { force: true });
+    log(doc.slug, "existing doc is empty; drafting from scratch");
+    return false;
+  }
+  const words = wordCount(text);
+  await writeFile(join(doc.dir, LAST_SUGGESTED), text);
+  await patchDoc(doc.slug, {
+    words,
+    // The doc is now the doc's own source and its publish target: later updates are suggestions.
+    google: { docId, url: `https://docs.google.com/document/d/${docId}/edit`, publishedAt: new Date().toISOString(), imported: true },
+  });
+  await gitCommit(doc.dir, "Picked up the existing Google Doc");
+  return true;
+}
+
 /** One review round: Vale + self-review, then the writer fixes the auto-fixable findings. Returns false when clean. */
 async function reviewRound(paseo: PaseoApi, doc: DocEntry, runId: string, n: number, limit: number): Promise<boolean> {
   const draftPath = join(doc.dir, "draft.md");
@@ -375,7 +414,10 @@ async function runPipeline(paseo: PaseoApi, slug: string, runId: string, from: F
       from = "draft";
     }
     doc = await ensureCurrent(slug, runId);
-    if (from === "draft") await draft(paseo, doc, runId);
+    if (from === "draft") {
+      const imported = doc.existingDoc ? await importExistingDoc(paseo, doc, runId) : false;
+      if (!imported) await draft(paseo, doc, runId);
+    }
     doc = await ensureCurrent(slug, runId);
     const start = doc.rounds.length;
     const limit = start + doc.maxRounds;
@@ -420,7 +462,9 @@ export interface NewDocInput {
 
 export async function createDoc(paseo: PaseoApi, input: NewDocInput): Promise<{ ok: boolean; message: string; slug?: string }> {
   if (!input.title.trim()) return { ok: false, message: "Give the doc a title." };
-  if (!input.thinking.trim() && input.sources.length === 0) return { ok: false, message: "Add your thinking or at least one source." };
+  const existingDoc = input.existingDoc?.trim() || undefined;
+  if (existingDoc && !googleDocId(existingDoc)) return { ok: false, message: "That doesn't look like a Google Doc link or ID." };
+  if (!input.thinking.trim() && input.sources.length === 0 && !existingDoc) return { ok: false, message: "Add your thinking or at least one source." };
   const base = slugify(input.title);
   const state = await loadState();
   let slug = base;
@@ -436,7 +480,7 @@ export async function createDoc(paseo: PaseoApi, input: NewDocInput): Promise<{ 
     length: input.length,
     thinking: input.thinking,
     sources: input.sources.map((s) => s.trim()).filter(Boolean),
-    existingDoc: input.existingDoc?.trim() || undefined,
+    existingDoc,
     dir,
     createdAt: now,
     updatedAt: now,
@@ -499,7 +543,15 @@ export async function dismissFinding(slug: string, id: string): Promise<{ ok: bo
   return { ok: true, message: "Dismissed; future rounds skip it." };
 }
 
-const BUSY: DocEntry["stage"][] = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "commenting"];
+const BUSY: DocEntry["stage"][] = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "pulling", "commenting"];
+
+/** Pull the doc's current accepted text into draft.md (picking up the author's own edits). */
+async function pullIntoDraft(paseo: PaseoApi, doc: DocEntry, writer: string): Promise<void> {
+  await runTurn(paseo, writer, pullPrompt({ docId: doc.google!.docId }), { timeoutMs: GOOGLE_TIMEOUT_MS, who: "The writer" });
+  const text = await readFile(join(doc.dir, "draft.md"), "utf8");
+  await writeFile(join(doc.dir, LAST_SUGGESTED), text);
+  await patchDoc(doc.slug, { words: wordCount(text) });
+}
 
 /** True when a doc is mid-step and recently active (a step lost to a plugin reload goes stale). */
 export function isBusy(doc: DocEntry, staleMs = DRAFT_TIMEOUT_MS): boolean {
@@ -538,6 +590,9 @@ export async function reviseDoc(
     try {
       const current = await ensureCurrent(slug, runId);
       const writer = await ensureWriter(paseo, current);
+      // A linked doc is the source of truth: pick up the author's own edits and accepted suggestions
+      // before revising, so the change builds on what the doc says now.
+      if (current.google) await pullIntoDraft(paseo, current, writer);
       const reply = await runTurn(paseo, writer, revisePrompt({ instruction: input.instruction, finding }), { timeoutMs: REVISE_TIMEOUT_MS, who: "The writer" });
       await ensureCurrent(slug, runId);
       const commit = await gitCommit(current.dir, finding ? `Fix it: ${finding.quote.slice(0, 50)}` : `Ask: ${input.instruction.slice(0, 50)}`);
@@ -562,7 +617,7 @@ export async function reviseDoc(
 
 const GOOGLE_TIMEOUT_MS = 20 * 60 * 1000;
 
-function googleDocId(urlOrId: string | undefined): string | null {
+export function googleDocId(urlOrId: string | undefined): string | null {
   if (!urlOrId) return null;
   const m = /\/document\/d\/([\w-]{20,})/.exec(urlOrId) ?? /^([\w-]{20,})$/.exec(urlOrId.trim());
   return m ? m[1] : null;
@@ -601,28 +656,44 @@ async function writerJob(
   return { ok: true, message: `${detail}…` };
 }
 
-/** Publish to Google Docs (new doc, or fill the empty existing doc from the brief). Only on the user's click. */
+/**
+ * Publish to Google Docs. A doc that already has a Google Doc (picked up or previously published) gets
+ * the local changes as suggested edits; otherwise the writer creates a new doc or fills an empty existing
+ * doc. Only on the user's click, and a doc that already existed is only ever changed as suggestions.
+ */
 export async function publishDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
-  if (doc?.google) return { ok: false, message: "Already published. Use Process comments to bring in reviewers' feedback." };
-  return writerJob(paseo, slug, "publishing", "Publishing to Google Docs", async (d, writer, runId) => {
-    const existing = googleDocId(d.existingDoc);
+  const suggesting = !!doc?.google;
+  return writerJob(paseo, slug, "publishing", suggesting ? "Suggesting changes in Google Docs" : "Publishing to Google Docs", async (d, writer, runId) => {
+    const existing = googleDocId(d.existingDoc) ?? d.google?.docId ?? null;
     const raw = await runTurnJson(
       paseo,
       writer,
       publishPrompt({ title: d.title, folderId: settings().docs.driveFolderId.trim(), existingDocId: existing }),
-      // Any object: {"docId", "url"} or {"error"}.
+      // Any object: {"docId", "url", "suggested"} or {"error"}.
       "",
       { timeoutMs: GOOGLE_TIMEOUT_MS, who: "The writer" },
     );
     await ensureCurrent(slug, runId);
     if (typeof raw.error === "string" && raw.error) throw new Error(raw.error);
-    const docId = typeof raw.docId === "string" ? raw.docId : googleDocId(String(raw.url ?? ""));
-    if (!docId) throw new Error("The writer did not report the new doc's ID.");
+    const docId = typeof raw.docId === "string" ? raw.docId : googleDocId(String(raw.url ?? "")) ?? d.google?.docId ?? null;
+    if (!docId) throw new Error("The writer did not report the doc's ID.");
     const url = typeof raw.url === "string" && raw.url.startsWith("https://") ? raw.url : `https://docs.google.com/document/d/${docId}/edit`;
-    await patchDoc(slug, { google: { docId, url, publishedAt: new Date().toISOString() } });
-    await gitCommit(d.dir, `Published to Google Docs: ${url}`);
-    await notify("Doc published", `${d.title}: ${url}`, `docs-pub:${slug}`);
+    const at = new Date().toISOString();
+    await patchDoc(slug, { google: d.google ? { ...d.google, publishedAt: at } : { docId, url, publishedAt: at } });
+    // The writer rewrote draft.md to the intended result in suggest mode; a new doc was created from it.
+    await markSuggested(d.dir);
+    await gitCommit(d.dir, `${suggesting ? "Suggested changes in" : "Published to"} Google Docs: ${url}`);
+    const suggested = typeof raw.suggested === "number" ? raw.suggested : null;
+    if (suggesting) {
+      await notify(
+        suggested ? "Suggestions added to the Google Doc" : "The Google Doc is already up to date",
+        `${d.title}${suggested ? `: ${suggested} suggested edit(s) to accept or reject` : ""}`,
+        `docs-pub:${slug}:${at}`,
+      );
+    } else {
+      await notify("Doc published", `${d.title}: ${url}`, `docs-pub:${slug}:${at}`);
+    }
   });
 }
 
@@ -653,10 +724,23 @@ export async function processComments(paseo: PaseoApi, slug: string): Promise<{ 
     const all = [...(d.comments ?? []), ...resolutions].slice(-200);
     await writeFile(join(d.dir, "comments.json"), JSON.stringify(all, null, 2));
     const words = wordCount(await readFile(join(d.dir, "draft.md"), "utf8"));
+    // The writer pulled the doc's accepted text back, so that is now the suggested baseline.
+    await markSuggested(d.dir);
     await gitCommit(d.dir, `Processed ${resolutions.length} comment(s) from Google Docs`);
     await patchDoc(slug, { comments: all, commentsProcessedAt: at, words });
     const suggested = resolutions.filter((r) => r.action === "suggested").length;
     await notify("Comments processed", `${d.title}: ${resolutions.length} comment(s), ${suggested} suggestion(s)`, `docs-com:${slug}:${at}`);
+  });
+}
+
+/** Pull the author's current version of the linked Google Doc into draft.md (their edits included). */
+export async function pullDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc?.google) return { ok: false, message: "Link a Google Doc first." };
+  return writerJob(paseo, slug, "pulling", "Pulling the Google Doc", async (d, writer) => {
+    await pullIntoDraft(paseo, d, writer);
+    await gitCommit(d.dir, "Pulled the Google Doc");
+    await notify("Draft pulled from Google Doc", d.title, `docs-pull:${slug}:${new Date().toISOString()}`);
   });
 }
 

@@ -1,0 +1,18 @@
+extends: existence
+message: "AI tell: '%s' is a canned support opener. Start with the answer or the next step."
+level: warning
+ignorecase: true
+tokens:
+  - thanks for reaching out
+  - thank you for reaching out
+  - thanks for your patience
+  - thank you for your patience
+  - i understand your frustration
+  - i can see how frustrating
+  - i can understand how frustrating
+  - you're absolutely right
+  - you are absolutely right
+  - great question
+  - good question
+  - great catch
+  - good catch

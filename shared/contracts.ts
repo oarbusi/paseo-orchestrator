@@ -149,6 +149,8 @@ export const ticketSchema = z.object({
     /** Triage recommends Plan first. */
     planFirst: z.boolean(),
     planFirstReason: z.string().nullable(),
+    /** Jira ticket was updated after this triage was done: worth considering a re-triage. */
+    updatedSinceTriage: z.boolean(),
   }),
   started: z
     .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
@@ -224,6 +226,58 @@ const oncallJob = z
         repo: z.string().nullable(),
       })
       .nullable(),
+    stage: z.enum(["reviewing", "fixing"]).nullable().optional(),
+    review: z
+      .object({
+        at: z.string(),
+        summary: z.string(),
+        findings: z.array(
+          z.object({
+            id: z.string(),
+            source: z.enum(["vale", "self-review"]),
+            rule: z.string(),
+            severity: z.enum(["blocker", "high", "medium", "low"]),
+            where: z.enum(["analysis", "reply"]),
+            quote: z.string(),
+            issue: z.string(),
+            suggestion: z.string().optional(),
+            line: z.number().optional(),
+          }),
+        ),
+        forYou: z.array(
+          z.object({
+            id: z.string(),
+            source: z.enum(["vale", "self-review"]),
+            rule: z.string(),
+            severity: z.enum(["blocker", "high", "medium", "low"]),
+            where: z.enum(["analysis", "reply"]),
+            quote: z.string(),
+            issue: z.string(),
+            suggestion: z.string().optional(),
+            line: z.number().optional(),
+          }),
+        ),
+        autoFixed: z.number(),
+        fixLog: z.string(),
+        valeBefore: z.number(),
+        valeAfter: z.number(),
+        remainingVale: z.array(
+          z.object({
+            id: z.string(),
+            source: z.enum(["vale", "self-review"]),
+            rule: z.string(),
+            severity: z.enum(["blocker", "high", "medium", "low"]),
+            where: z.enum(["analysis", "reply"]),
+            quote: z.string(),
+            issue: z.string(),
+            suggestion: z.string().optional(),
+            line: z.number().optional(),
+          }),
+        ),
+        clean: z.boolean(),
+      })
+      .nullable()
+      .optional(),
     posted: z.object({ url: z.string(), at: z.string() }).nullable(),
     fix: z.object({ agentId: z.string(), branch: z.string(), at: z.string() }).nullable(),
     merged: z.object({ at: z.string(), message: z.string() }).nullable(),
@@ -377,7 +431,7 @@ const docItem = z.object({
   type: z.enum(["tech-design", "scope", "free-form"]),
   audience: z.string(),
   length: z.enum(["short", "medium", "long"]),
-  stage: z.enum(["gathering", "drafting", "reviewing", "fixing", "perspectives", "ready", "revising", "publishing", "commenting", "failed", "stopped"]),
+  stage: z.enum(["gathering", "drafting", "reviewing", "fixing", "perspectives", "ready", "revising", "publishing", "pulling", "commenting", "failed", "stopped"]),
   detail: z.string().nullable(),
   error: z.string().nullable(),
   rounds: z.array(
@@ -411,7 +465,7 @@ const docItem = z.object({
       error: z.string().optional(),
     })
     .nullable(),
-  google: z.object({ docId: z.string(), url: z.string(), publishedAt: z.string() }).nullable(),
+  google: z.object({ docId: z.string(), url: z.string(), publishedAt: z.string(), imported: z.boolean().optional() }).nullable(),
   comments: z.array(
     z.object({
       commentId: z.string(),
@@ -479,6 +533,7 @@ export const docsReviseRpc = defineRpc({
   output: okMessage,
 });
 export const docsPublishRpc = defineRpc({ name: "orchestrator.docs.publish", input: z.object({ slug: z.string() }), output: okMessage });
+export const docsPullRpc = defineRpc({ name: "orchestrator.docs.pull", input: z.object({ slug: z.string() }), output: okMessage });
 export const docsCommentsRpc = defineRpc({ name: "orchestrator.docs.comments", input: z.object({ slug: z.string() }), output: okMessage });
 
 // ---------- Replies (drafts waiting for you, your comments handled) ----------

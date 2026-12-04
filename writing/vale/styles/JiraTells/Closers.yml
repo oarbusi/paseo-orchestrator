@@ -1,0 +1,20 @@
+extends: existence
+message: "AI tell: '%s' is a canned closing. End on the answer or the next step."
+level: warning
+ignorecase: true
+tokens:
+  - i hope this helps
+  - i hope that helps
+  - hope this helps
+  - hope that helps
+  - let me know if you have any questions
+  - let me know if you have any other questions
+  - let me know if you need anything else
+  - let me know if there is anything else
+  - don't hesitate to reach out
+  - do not hesitate to reach out
+  - don't hesitate to ask
+  - feel free to reach out
+  - feel free to ask
+  - happy to help
+  - if you have any questions

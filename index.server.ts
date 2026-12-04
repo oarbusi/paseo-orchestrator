@@ -28,9 +28,9 @@ import { registerDocsHooks } from "./server/docs/hooks";
 import { registerConsultHooks } from "./server/consult";
 import { discardReplyDraft, listReplies, postReplyDraft } from "./server/replies";
 import { repliesDiscardRpc, repliesListRpc, repliesPostRpc } from "./shared/contracts";
-import { createDoc, processComments, publishDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
+import { createDoc, processComments, publishDoc, pullDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
 import { docsList } from "./server/docs/view";
-import { docsCommentsRpc, docsPublishRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
+import { docsCommentsRpc, docsPublishRpc, docsPullRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
 
 export default function contribute(server: PluginServerContext) {
   void ensureScripts().catch((error) => console.error("[orchestrator] installing scripts failed:", error));
@@ -140,6 +140,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(docsCommentsRpc, ({ slug }, { paseo }) => {
     setPaseo(paseo);
     return processComments(paseo, slug);
+  });
+  server.handle(docsPullRpc, ({ slug }, { paseo }) => {
+    setPaseo(paseo);
+    return pullDoc(paseo, slug);
   });
   server.handle(docsReviseRpc, ({ slug, instruction, findingId }, { paseo }) => {
     setPaseo(paseo);

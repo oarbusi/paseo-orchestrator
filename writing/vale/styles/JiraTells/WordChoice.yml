@@ -1,0 +1,12 @@
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: warning
+ignorecase: true
+swap:
+  "\\bensure\\b": make sure
+  "\\bensures\\b": makes sure
+  "\\bensuring\\b": making sure
+  "\\bprior to\\b": before
+  "\\bin the event that\\b": if
+  "\\bdue to the fact that\\b": because
+  "\\ba number of\\b": several

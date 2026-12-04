@@ -1,0 +1,8 @@
+extends: existence
+message: "AI tell: 'not just X, but Y' reframe. State the point directly."
+level: warning
+ignorecase: true
+nonword: true
+tokens:
+  - "\\b(?:is|isn'?t|are|aren'?t|was|wasn'?t|were|weren'?t) not (?:just |only |merely |simply )?[^.;:]{1,80}[,;:—–-]+ (?:it'?s|it is|they'?re|they are|this is|that'?s|but)\\b"
+  - "\\bnot only [^.;]{1,80},? but(?: also)?\\b"

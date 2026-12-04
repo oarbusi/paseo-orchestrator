@@ -1,6 +1,6 @@
 # Plan: Docs writing loop (Docs page)
 
-Status: agreed 2026-12-01. All 3 phases built 2026-12-01. Not built: automatic detection of new Google Doc comments (needs an agent per check, so it stays a button). Build in 3 phases; each phase is usable on its own.
+Status: agreed 2026-12-01. All 3 phases built 2026-12-01. 2026-12-03: the existing Google Doc field now picks up a doc that already has content as the starting draft, and every edit to a doc that already existed is a suggested edit. Not built: automatic detection of new Google Doc comments (needs an agent per check, so it stays a button). Build in 3 phases; each phase is usable on its own.
 
 ## Goal
 
@@ -13,6 +13,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
   - `brief.md`
   - `sources.md`: facts, each with a source link
   - `draft.md`
+  - `last-suggested.md`: the draft as it was when its changes were last suggested to the Google Doc
   - `reviews/round-N.json`
   - `perspectives.md`
   - `comments.json`
@@ -30,7 +31,8 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
   - Vale findings and Self-review **Medium** items (craft, AI tells) and **structure** are auto-fixed by the Writer.
   - **Blocker/High** (cuts, framing, omissions) and **every unsupported claim** go to "For you". They are never auto-fixed, and nothing is invented.
 - **Rounds:** up to 3 (setting), then the **perspectives review** runs automatically. Its synthesis is reported, never applied.
-- **Publishing:** waits for the user's click. It uses `mcp__claude_ai_Google_Drive__create_file` (markdown → Google Doc; tested: headings, bullets, bold, tables) to create a new doc in My Drive (optional folder setting) or to fill an existing doc.
+- **Publishing:** waits for the user's click. It uses `mcp__claude_ai_Google_Drive__create_file` (markdown → Google Doc; tested: headings, bullets, bold, tables) to create a new doc in My Drive (optional folder setting). When the brief names an existing Google Doc, the writer first reads that doc and uses its current content as `draft.md` (empty docs stay publish targets), and **Publish / Suggest changes** pushes the local changes back as **suggested edits only** (`SUGGEST`, tested) — an already-existing doc is never edited directly. The permission hook enforces this: it refuses an `update_doc` whose `documentId` is not the doc being handled, refuses any non-SUGGEST write to a doc that already existed, and never allows writing to a doc listed as a source; the only direct EDIT is the `**` cleanup on the doc `create_file` just created.
+- **The author edits the doc too:** after suggestions, the author accepts or rejects them and may edit the doc by hand. Their current doc is authoritative. `last-suggested.md` remembers the draft as it was when changes were last suggested, so a later **Suggest changes** pushes only what changed in `draft.md` since then — it never reverts the author's edits or re-proposes what they rejected — and then rewrites `draft.md` as the intended result (the doc's accepted text plus the new suggestions). **Pull from Google Doc** rewrites `draft.md` from the doc's current accepted text; Ask the writer and Process comments pull first, so all later work starts from the author's version.
 - **Comments (button "Process comments"):** read with `mcp__claude_ai_Google_Docs__read_doc` with `commentsIncluded`. For each comment, the Writer applies a **suggested edit** (`update_doc` with `writeControl.writeMode: "SUGGEST"`, tested) and records its explanation on the Docs page. **The connector cannot reply to comments**; the user resolves them. The Writer then pulls the doc text back into `draft.md`.
 - **Connectors:** Google Docs/Drive tools are available to all agents (GLM included) via ToolSearch. Glean is not authorized; it becomes a source once the user authorizes it. Gemini is not reachable.
 - **Notifications:** "Doc ready for you", "Comments processed: N suggestions".
@@ -39,7 +41,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
 
 - **List:** cards with a title, type, audience, stage tag, round n/3, blockers/items counts, perspectives done, **word count + reading time** versus the target, and a contextual action (Publish / Process comments / Open doc). Filter Active · All.
 - **Stages:** Gathering → Drafting → Auto-review n/3 → Perspectives → **Ready for you** → Published → **N new comments** → Revising → Published.
-- **New doc form:** title; type (Tech design / Scope / Free-form); audience; target length (short ≈1–2 pages / medium / long); **Your thinking** (large text); sources (one link or path per line: Google Docs, Jira, PRs, repos, local files); existing Google Doc (optional); Start.
+- **New doc form:** title; type (Tech design / Scope / Free-form); audience; target length (short ≈1–2 pages / medium / long); **Your thinking** (large text); sources (one link or path per line: Google Docs, Jira, PRs, repos, local files); existing Google Doc (optional; its content becomes the draft); Start.
 - **Detail view:**
   1. Header: stage, round, word count, links (Google Doc, local folder, writer session).
   2. **For you:** Blocker/High items and unsupported claims, each with a quote, **Fix it** (with a one-line instruction) and **Dismiss** (excluded from future rounds).
@@ -47,7 +49,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
   4. **Draft:** rendered markdown with a "What changed" diff per round.
   5. **Auto-fix log:** collapsed.
   6. **Comments** (after publishing): per comment, its resolution (suggested edit made / not changed, with the reason) and a link.
-  7. **Actions:** Publish to Google Docs · Process comments · Ask the writer… · Run review again.
+  7. **Actions:** Publish to Google Docs · Suggest changes · Pull from Google Doc · Process comments · Ask the writer… · Run review again.
 
 ## Settings additions
 

@@ -139,7 +139,7 @@ async function finishIfDone(): Promise<void> {
   await notify("Non-epic triage ready", `${done.length} tickets triaged, ${quick} quick win${quick === 1 ? "" : "s"}.`, `nonepic:${Date.now()}`);
 }
 
-/** Pulls the top tickets and triages new or changed ones in parallel. */
+/** Pulls every Ready for Work ticket and triages the ones never triaged, in parallel. Triaged tickets are only re-triaged on request (see `retriage`). */
 export async function runTriage(paseo: PaseoApi): Promise<{ started: boolean; message: string }> {
   const proceed = await updateState((s) => {
     if (s.nonEpic.status !== "idle") return false;
@@ -169,7 +169,7 @@ export async function runTriage(paseo: PaseoApi): Promise<{ started: boolean; me
     ne.runAt = new Date().toISOString();
     tickets.forEach((t, i) => {
       const previous = ne.tickets[t.key];
-      const keep = previous?.triage.state === "done" && previous.triage.basedOn === t.updated;
+      const keep = previous?.triage.state === "done";
       ne.tickets[t.key] = {
         key: t.key,
         url: t.url,
@@ -208,7 +208,7 @@ export async function runTriage(paseo: PaseoApi): Promise<{ started: boolean; me
   const kept = tickets.length - toTriage.length;
   return {
     started: true,
-    message: `Pulled ${tickets.length} of ${total} tickets; triaging ${toTriage.length}${kept ? `, ${kept} unchanged since last run` : ""}.`,
+    message: `Pulled ${tickets.length} of ${total} tickets; triaging ${toTriage.length}${kept ? `, ${kept} already triaged` : ""}.`,
   };
 }
 
@@ -219,6 +219,7 @@ export async function retriage(paseo: PaseoApi, key: string): Promise<{ started:
   const launched = await launchTriage(paseo, ticket, entry.rank);
   await updateState((s) => {
     const t = s.nonEpic.tickets[key];
+    if (t) t.updated = ticket.updated;
     if (t) t.triage = { state: "running", agentId: launched.agentId, workspaceId: launched.workspaceId, root: launched.root, basedOn: ticket.updated };
     if (s.nonEpic.status === "idle") s.nonEpic.status = "triaging";
   });
@@ -436,6 +437,7 @@ export async function nonEpicView() {
         error: t.triage.error ?? null,
         planFirst: recommendedMode(t.triage) === "plan",
         planFirstReason: t.triage.planFirstReason || null,
+        updatedSinceTriage: t.triage.state === "done" && !!t.triage.basedOn && t.updated !== t.triage.basedOn,
       },
       started: t.started ? { at: t.started.at, mode: t.started.mode, agentId: t.started.agentId, jira: t.started.jira } : null,
       pr: t.started ? await ticketPr(t.started.repo, t.key) : null,

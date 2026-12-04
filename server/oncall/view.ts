@@ -14,6 +14,8 @@ function jobView(job: OncallJob | undefined) {
     text: job.text ?? null,
     error: job.error ?? null,
     triage: job.triage ?? null,
+    stage: job.stage ?? null,
+    review: job.review ?? null,
     posted: job.posted ?? null,
     fix: job.fix ?? null,
     merged: job.merged ?? null,

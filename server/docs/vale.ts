@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EXEC_ENV } from "../config";
 import { valeConfig } from "./files";
 
@@ -26,4 +29,28 @@ export async function runVale(file: string): Promise<ValeAlert[]> {
   return Object.values(parsed)
     .flat()
     .map((a) => ({ line: a.Line, check: a.Check, severity: a.Severity, message: a.Message, match: a.Match }));
+}
+
+export type ValeTarget = "jira" | "md" | "analysis";
+
+/** Lints a string using the matching section of .vale.ini. Code is masked so identifiers don't trip prose rules. */
+export async function runValeText(text: string, target: ValeTarget = "jira"): Promise<ValeAlert[]> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-vale-"));
+  const file = join(dir, `draft.${target}`);
+  try {
+    await writeFile(file, maskCode(text), "utf8");
+    return await runVale(file);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Blanks fenced code, Jira {code} blocks and inline code, keeping every line and line number. */
+export function maskCode(text: string): string {
+  const blank = (s: string) => s.replace(/[^\n]/g, " ");
+  return text
+    .replace(/```[\s\S]*?```/g, blank)
+    .replace(/\{code(?::[^}]*)?\}[\s\S]*?\{code\}/gi, blank)
+    .replace(/`[^`\n]*`/g, blank)
+    .replace(/\{\{[\s\S]*?\}\}/g, blank);
 }

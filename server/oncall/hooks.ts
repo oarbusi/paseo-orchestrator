@@ -9,6 +9,12 @@ function jobId(metadata: Record<string, unknown> | null | undefined): string | n
   return meta?.role === "oncall-job" && typeof meta.job === "string" ? meta.job : null;
 }
 
+/** The read-only reviewer takes permission prompts too, but its turns are not job completions. */
+function isReviewAgent(metadata: Record<string, unknown> | null | undefined): boolean {
+  const meta = metadata?.[META] as { role?: string } | undefined;
+  return meta?.role === "oncall-review";
+}
+
 export function registerOncallHooks(server: PluginServerContext): Array<() => void> {
   return [
     server.addHook("agent.turn.after", async (event, { paseo }) => {
@@ -20,7 +26,7 @@ export function registerOncallHooks(server: PluginServerContext): Array<() => vo
       await onJobDone(paseo, event.agent.id, id, text, ok).catch((e) => console.error(`[oncall] ${id}:`, e));
     }),
     server.addHook("agent.permission.before", async (event, { paseo }) => {
-      if (!jobId(event.agent.metadata)) return;
+      if (!jobId(event.agent.metadata) && !isReviewAgent(event.agent.metadata)) return;
       await answerReadOnly(paseo, event.agent.id, event.request);
     }),
   ];

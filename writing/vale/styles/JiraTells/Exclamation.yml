@@ -1,0 +1,6 @@
+extends: existence
+message: "Avoid exclamation points in ticket comments."
+level: warning
+nonword: true
+tokens:
+  - "!"

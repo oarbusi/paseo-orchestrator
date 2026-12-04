@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
 import { feature, profileName, worktreesAllowed } from "../settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { META, ONCALL } from "../config";
+import { runTurnJson } from "../agent-turn";
+import { guidePrompt } from "../docs/files";
+import { runValeText, type ValeAlert } from "../docs/vale";
 import { homeWorkspace } from "../home-workspace";
 import { run, tryRun } from "../exec";
 import { prReviewStatus, prStatus, runWithStdin, viewerLoginCached } from "../github";
@@ -19,11 +23,13 @@ import { ticketWorktree } from "../nonepic";
 import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { addRepoToPaseo } from "../projects";
-import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallTriage, type SecurityVerdict } from "../state";
+import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallReview, type OncallReviewFinding, type OncallTriage, type SecurityVerdict } from "../state";
 import { extractJsonObject } from "../json";
 import { fetchDashboard, teamFile, type Dashboard, type DashboardSection } from "./dashboard";
 import {
   botPrPrompt,
+  helpFixPrompt,
+  helpReviewPrompt,
   helpTriagePrompt,
   issueTriagePrompt,
   securityPrompt,
@@ -31,6 +37,9 @@ import {
   weeklySummaryPrompt,
 } from "./prompts";
 import { endOfWorkday, isActive, mondayOf, oncallStatus, startOfWorkday } from "./schedule";
+
+const AI_REVIEW_TIMEOUT_MS = 12 * 60 * 1000;
+const AI_FIX_TIMEOUT_MS = 10 * 60 * 1000;
 
 // ---------- activity ----------
 
@@ -104,6 +113,178 @@ function parseTriage(text: string): OncallTriage {
   };
 }
 
+function findingId(source: string, rule: string, where: string, quote: string): string {
+  return createHash("sha1").update([source, rule, where, quote.replace(/\s+/g, " ").trim().toLowerCase()].join("\0")).digest("hex").slice(0, 12);
+}
+
+const REVIEW_RULES = ["cuts", "framing", "omissions", "craft", "ai-tells", "claims", "accuracy", "structure"];
+const REVIEW_SEVERITIES: Array<OncallReviewFinding["severity"]> = ["blocker", "high", "medium", "low"];
+
+function parseReviewFindings(raw: Record<string, unknown>): OncallReviewFinding[] {
+  const list = Array.isArray(raw.findings) ? raw.findings : [];
+  return list
+    .filter((f): f is Record<string, unknown> => !!f && typeof f === "object" && typeof (f as Record<string, unknown>).quote === "string")
+    .map((f) => {
+      const quote = String(f.quote).trim();
+      const rule = REVIEW_RULES.includes(String(f.rule)) ? String(f.rule) : "craft";
+      const where: OncallReviewFinding["where"] = f.where === "analysis" ? "analysis" : "reply";
+      return {
+        id: findingId("self-review", rule, where, quote),
+        source: "self-review" as const,
+        rule,
+        severity: REVIEW_SEVERITIES.includes(f.severity as OncallReviewFinding["severity"])
+          ? (f.severity as OncallReviewFinding["severity"])
+          : "medium",
+        where,
+        quote,
+        issue: typeof f.issue === "string" ? f.issue : "",
+        suggestion: typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion : undefined,
+      };
+    })
+    .filter((f) => f.quote);
+}
+
+function valeReviewFindings(where: OncallReviewFinding["where"], alerts: ValeAlert[]): OncallReviewFinding[] {
+  return alerts.map((a) => ({
+    id: findingId("vale", a.check, where, `${a.line}:${a.match}`),
+    source: "vale" as const,
+    rule: a.check,
+    severity: (a.severity === "error" ? "high" : a.severity === "warning" ? "medium" : "low") as OncallReviewFinding["severity"],
+    where,
+    quote: a.match,
+    issue: a.message,
+    line: a.line,
+  }));
+}
+
+/** Same policy as the docs loop: Vale and medium craft are fixed; Blocker/High, claims, accuracy and omissions go to the user. */
+function classifyReview(findings: OncallReviewFinding[]): { autoFix: OncallReviewFinding[]; forYou: OncallReviewFinding[] } {
+  const autoFix: OncallReviewFinding[] = [];
+  const forYou: OncallReviewFinding[] = [];
+  for (const f of findings) {
+    // Missing facts, unsupported claims and wrong facts need the engineer; never let the agent invent them.
+    if (f.rule === "claims" || f.rule === "accuracy" || f.rule === "omissions" || f.severity === "blocker" || f.severity === "high") forYou.push(f);
+    else if (f.source === "vale" || f.severity === "medium" || f.rule === "structure") autoFix.push(f);
+  }
+  return { autoFix, forYou };
+}
+
+function emptyReview(summary: string, clean: boolean): OncallReview {
+  return { at: new Date().toISOString(), summary, findings: [], forYou: [], autoFixed: 0, fixLog: "", valeBefore: 0, valeAfter: 0, remainingVale: [], clean };
+}
+
+/** Vale plus a read-only reviewer, then one fix pass by the triage agent. Never fails the job. */
+async function reviewHelpTriage(paseo: PaseoApi, jobId: string, agentId: string, triage: OncallTriage): Promise<{ triage: OncallTriage; review: OncallReview }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  if (!job) return { triage, review: emptyReview("Writing review skipped: the job is gone.", false) };
+
+  const [ticket, links, selfReview] = await Promise.all([
+    getTicket(job.target).catch(() => null),
+    remoteLinks(job.target).catch(() => []),
+    guidePrompt(/self-review/i).catch(() => ""),
+  ]);
+
+  const [valeAnalysis, valeReply] = await Promise.all([
+    triage.analysis.trim() ? runValeText(triage.analysis, "analysis").catch(() => []) : Promise.resolve([] as ValeAlert[]),
+    triage.reply?.body.trim() ? runValeText(triage.reply.body, triage.reply.destination === "jira" ? "jira" : "md").catch(() => []) : Promise.resolve([] as ValeAlert[]),
+  ]);
+  const initialVale = [...valeReviewFindings("analysis", valeAnalysis), ...valeReviewFindings("reply", valeReply)];
+
+  let selfFindings: OncallReviewFinding[] = [];
+  let summary = "";
+  if (!ticket || !selfReview) {
+    summary = !ticket ? "Writing review skipped: the ticket could not be read." : "Writing review skipped: the writing guide is unavailable.";
+  } else {
+    const reviewerName = profileName("reviewer");
+    const profile = await findProfile(paseo, reviewerName).catch(() => null);
+    if (!profile) {
+      summary = `Writing review skipped: no agent profile named "${reviewerName}".`;
+    } else {
+      const workspaceId = await homeWorkspace(paseo, "oncall");
+      const reviewer = await paseo.workspaces.ref(workspaceId).agents.create({
+        config: agentConfigFromProfile(profile),
+        title: `Review ${job.target}`.slice(0, 60),
+        labels: { role: "oncall-review" },
+        metadata: { [META]: { role: "oncall-review", job: jobId } },
+        background: true,
+      });
+      try {
+        const raw = await runTurnJson(paseo, reviewer.id, helpReviewPrompt({ ticket, links, triage, selfReview }), "findings", {
+          timeoutMs: AI_REVIEW_TIMEOUT_MS,
+          who: "The writing reviewer",
+        });
+        selfFindings = parseReviewFindings(raw);
+        summary = typeof raw.summary === "string" ? raw.summary : "";
+      } catch (error) {
+        summary = `Writing review skipped: ${(error as Error).message}`;
+      } finally {
+        await paseo.agents.ref(reviewer.id).archive().catch(() => undefined);
+      }
+    }
+  }
+
+  const findings = [...initialVale, ...selfFindings];
+  const { autoFix, forYou } = classifyReview(findings);
+  let finalTriage = triage;
+  let fixLog = "";
+  let remainingVale = initialVale;
+  let fixed = false;
+
+  if (autoFix.length) {
+    const current = (await loadState()).oncall.jobs[jobId];
+    if (!current || current.agentId !== agentId || current.state !== "running") {
+      return { triage, review: emptyReview("Writing review skipped: a newer triage replaced this one.", false) };
+    }
+    await updateState((s) => {
+      const j = s.oncall.jobs[jobId];
+      if (j && j.agentId === agentId && j.state === "running") j.stage = "fixing";
+    });
+    // One pass for the review items, then at most one more pass for Vale alerts the first pass left.
+    let items = autoFix;
+    for (let attempt = 0; attempt < 2 && items.length; attempt += 1) {
+      try {
+        const raw = await runTurnJson(paseo, agentId, helpFixPrompt(items), "summary", { timeoutMs: AI_FIX_TIMEOUT_MS, who: "The triage agent" });
+        // The fix pass may only change these two fields; merge so a missing or partial reply cannot drop the rest.
+        const revised = parseTriage(JSON.stringify(raw));
+        finalTriage = {
+          ...finalTriage,
+          analysis: revised.analysis || finalTriage.analysis,
+          reply: revised.reply ?? finalTriage.reply,
+        };
+        const log = typeof raw.fixLog === "string" ? raw.fixLog : "";
+        fixLog = [fixLog, log].filter(Boolean).join("\n");
+        fixed = true;
+        const [afterAnalysis, afterReply] = await Promise.all([
+          finalTriage.analysis.trim() ? runValeText(finalTriage.analysis, "analysis").catch(() => []) : Promise.resolve([] as ValeAlert[]),
+          finalTriage.reply?.body.trim() ? runValeText(finalTriage.reply.body, finalTriage.reply.destination === "jira" ? "jira" : "md").catch(() => []) : Promise.resolve([] as ValeAlert[]),
+        ]);
+        remainingVale = [...valeReviewFindings("analysis", afterAnalysis), ...valeReviewFindings("reply", afterReply)];
+        items = remainingVale;
+      } catch (error) {
+        fixLog = [fixLog, `Fix pass failed: ${(error as Error).message}`].filter(Boolean).join("\n");
+        break;
+      }
+    }
+  }
+
+  const reviewed = !summary.startsWith("Writing review skipped");
+  return {
+    triage: finalTriage,
+    review: {
+      at: new Date().toISOString(),
+      summary,
+      findings,
+      forYou,
+      autoFixed: fixed ? autoFix.length : 0,
+      fixLog,
+      valeBefore: initialVale.length,
+      valeAfter: remainingVale.length,
+      remainingVale,
+      clean: reviewed && forYou.length === 0 && remainingVale.length === 0 && (autoFix.length === 0 || fixed),
+    },
+  };
+}
+
 const DEPENDABOT_REASONS = ["fix_started", "inaccurate", "no_bandwidth", "not_used", "tolerable_risk"];
 const CODE_SCANNING_REASONS = ["false positive", "won't fix", "used in tests"];
 
@@ -137,7 +318,8 @@ export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string,
   const job = (await loadState()).oncall.jobs[jobId];
   // Only the job's first completion counts: once collected, the session is an ordinary one the user
   // may unarchive and keep talking to without it being re-archived or its result overwritten.
-  if (!job || job.agentId !== agentId || job.state !== "running") return;
+  // `reviewing` covers the follow-up turn the writing review sends to the same agent.
+  if (!job || job.agentId !== agentId || job.state !== "running" || job.reviewing) return;
   const patch: Partial<OncallJob> = { state: "done", text: text ?? "", error: undefined };
   if (!ok || !text) Object.assign(patch, { state: "failed", error: "The agent did not finish." });
   else if (job.kind === "help-triage" || job.kind === "issue-triage") {
@@ -154,9 +336,33 @@ export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string,
       patch.verdict = undefined;
     }
   }
+
+  // HELP drafts get a Vale pass plus a read-only review before the engineer sees them.
+  let review: OncallReview | undefined;
+  if (patch.state === "done" && job.kind === "help-triage" && patch.triage) {
+    await updateState((s) => {
+      const j = s.oncall.jobs[jobId];
+      if (j && j.agentId === agentId && j.state === "running") {
+        j.reviewing = true;
+        j.stage = "reviewing";
+      }
+    });
+    try {
+      const result = await reviewHelpTriage(paseo, jobId, agentId, patch.triage);
+      patch.triage = result.triage;
+      review = result.review;
+    } catch (error) {
+      review = emptyReview(`Writing review failed: ${(error as Error).message}.`, false);
+    }
+  }
+
+  // A newer triage may have replaced this one while the review ran.
+  const latest = (await loadState()).oncall.jobs[jobId];
+  if (!latest || latest.agentId !== agentId) return;
+
   await updateState((s) => {
     const j = s.oncall.jobs[jobId];
-    if (j) Object.assign(j, patch);
+    if (j) Object.assign(j, patch, { reviewing: false, stage: undefined, review });
   });
   await paseo.agents.ref(agentId).archive().catch(() => undefined);
 
@@ -642,6 +848,8 @@ export async function postReply(jobId: string, body: string): Promise<{ ok: bool
   const reply = job?.triage?.reply;
   if (!job || !reply) return { ok: false, message: "No draft reply for this item." };
   if (!body.trim()) return { ok: false, message: "The reply is empty." };
+  // The user may have edited the draft after the review; surface what Vale still sees, but don't block.
+  const writingWarnings = (await runValeText(body, reply.destination === "jira" ? "jira" : "md").catch(() => [])).length;
   let url: string;
   if (reply.destination === "jira") {
     const key = job.kind === "help-triage" ? job.target : reply.target;
@@ -661,7 +869,7 @@ export async function postReply(jobId: string, body: string): Promise<{ ok: bool
     if (j) j.posted = { url, at: new Date().toISOString() };
   });
   await logActivity(`Replied on ${job.target}`);
-  return { ok: true, message: "Reply posted." };
+  return { ok: true, message: writingWarnings ? `Reply posted. Vale still flags ${writingWarnings} writing item${writingWarnings === 1 ? "" : "s"}.` : "Reply posted." };
 }
 
 /** Implementer in a worktree on the ticket's branch (Jira key), from the triage. */

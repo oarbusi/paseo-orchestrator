@@ -1,0 +1,37 @@
+extends: existence
+message: "AI tell: '%s' is filler. Cut it and state the point."
+level: warning
+ignorecase: true
+tokens:
+  - it's worth noting
+  - it is worth noting
+  - worth noting
+  - it's important to note
+  - it is important to note
+  - it's important to remember
+  - it is important to remember
+  - worth remembering
+  - keep in mind
+  - note that
+  - let me break this down
+  - let me break it down
+  - let's break this down
+  - let's break it down
+  - here's what's happening
+  - here's the thing
+  - the good news is
+  - at the end of the day
+  - when it comes to
+  - in the realm of
+  - dive into
+  - dive deeper into
+  - deep dive
+  - in summary
+  - to summarize
+  - in conclusion
+  - all in all
+  - that said
+  - with that in mind
+  - as mentioned above
+  - as discussed above
+  - a lot of moving parts

@@ -9,6 +9,7 @@ import {
   docsCommentsRpc,
   docsCreateRpc,
   docsPublishRpc,
+  docsPullRpc,
   docsDiffRpc,
   docsDismissRpc,
   docsDraftRpc,
@@ -23,7 +24,7 @@ import {
 import { Button, Chip, timeAgo } from "./reviews";
 
 const KEY = ["orchestrator", "docs"];
-const RUNNING = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "commenting"];
+const RUNNING = ["gathering", "drafting", "reviewing", "fixing", "perspectives", "revising", "publishing", "pulling", "commenting"];
 const WORDS_PER_MINUTE = 230;
 
 export function useDocs() {
@@ -54,6 +55,8 @@ function stageChip(d: DocItem, theme: PluginTheme): { label: string; color: stri
       return { label: "Revising", color: theme.colors.accent };
     case "publishing":
       return { label: "Publishing", color: theme.colors.accent };
+    case "pulling":
+      return { label: "Pulling the doc", color: theme.colors.accent };
     case "commenting":
       return { label: "Processing comments", color: theme.colors.accent };
     case "ready":
@@ -96,6 +99,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const diffCall = useRpc(docsDiffRpc);
   const reviseCall = useRpc(docsReviseRpc);
   const publishCall = useRpc(docsPublishRpc);
+  const pullCall = useRpc(docsPullRpc);
   const commentsCall = useRpc(docsCommentsRpc);
   const [filter, setFilter] = useState<"active" | "all">("active");
   const [showForm, setShowForm] = useState(false);
@@ -231,7 +235,8 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
           placeholder: "Google Docs, Jira keys or links, PRs, repos, local files",
           multiline: 80,
         })}
-        {field("Existing Google Doc (optional)", form.existingDoc, (existingDoc) => setForm((f) => ({ ...f, existingDoc })), { placeholder: "https://docs.google.com/document/d/…" })}
+        {field("Start from an existing Google Doc (optional)", form.existingDoc, (existingDoc) => setForm((f) => ({ ...f, existingDoc })), { placeholder: "https://docs.google.com/document/d/…" })}
+        <Text style={muted}>Its current content becomes the draft, so the writer reviews and improves the doc you already have. Changes are added back as suggested edits, never applied directly.</Text>
         <View style={{ flexDirection: "row", gap: 6 }}>
           <Button theme={theme} primary label={creating ? "Starting…" : "Start"} onPress={() => void create()} />
           <Button theme={theme} label="Cancel" onPress={() => setShowForm(false)} />
@@ -250,7 +255,8 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
     if (d.stage !== "ready") return null;
     if (d.google) {
       const suggested = d.comments.filter((c) => c.action === "suggested").length;
-      return `Published${d.comments.length ? ` · ${d.comments.length} comment(s) processed, ${suggested} suggestion(s)` : ""}`;
+      const what = d.google.imported ? "Picked up from Google Doc" : "Published";
+      return `${what}${d.comments.length ? ` · ${d.comments.length} comment(s) processed, ${suggested} suggestion(s)` : ""}`;
     }
     const blockers = d.forYou.filter((f) => f.severity === "blocker").length;
     const parts = [
@@ -409,8 +415,12 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
             {d.stage === "ready" && !d.google ? (
               <Button theme={theme} primary label="Publish to Google Docs" onPress={() => void act(() => publishCall({ slug: d.slug }))} />
             ) : null}
+            {d.google && d.stage === "ready" ? (
+              <Button theme={theme} primary label="Suggest changes" onPress={() => void act(() => publishCall({ slug: d.slug }))} />
+            ) : null}
             {d.google ? <Button theme={theme} primary label="Open Google Doc" onPress={() => void openExternalUrl(d.google!.url)} /> : null}
             {d.google && !running ? <Button theme={theme} label="Process comments" onPress={() => void act(() => commentsCall({ slug: d.slug }))} /> : null}
+            {d.google && !running ? <Button theme={theme} label="Pull from Google Doc" onPress={() => void act(() => pullCall({ slug: d.slug }))} /> : null}
             {d.stage === "ready" && !d.google ? <Button theme={theme} label="Run review again" onPress={() => void act(() => resumeCall({ slug: d.slug }))} /> : null}
             {d.writerId && navigation ? (
               <Button theme={theme} label="Writer session" onPress={() => navigation.openAgent({ agentId: d.writerId!, focusHost: navigation.supportsFocusHost || undefined })} />
@@ -423,8 +433,8 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
           <View style={section}>
             <Text style={heading}>Google Doc comments</Text>
             <Text style={muted}>
-              Published {timeAgo(d.google.publishedAt)}.{" "}
-              {d.commentsProcessedAt ? `Comments last processed ${timeAgo(d.commentsProcessedAt)}.` : "When reviewers have commented, press Process comments."} The writer makes suggested edits; you accept them and resolve the comments in the doc (the connector can't reply to comments).
+              {d.google.imported ? `Picked up ${timeAgo(d.google.publishedAt)}; the draft started from this doc's content.` : `Published ${timeAgo(d.google.publishedAt)}.`}{" "}
+              {d.commentsProcessedAt ? `Comments last processed ${timeAgo(d.commentsProcessedAt)}.` : "When reviewers have commented, press Process comments."} The writer makes suggested edits; you accept them and resolve the comments in the doc (the connector can't reply to comments). Edits you make in the doc yourself are authoritative: <Text style={{ fontWeight: "600" }}>Pull from Google Doc</Text> brings them into the draft, and any later suggestion works from them.
             </Text>
             {[...d.comments].reverse().map((c) => (
               <View key={`${c.commentId}-${c.at}`} style={{ gap: 2, borderLeftWidth: 3, borderLeftColor: c.action === "suggested" ? theme.colors.statusSuccess : theme.colors.border, paddingLeft: 10 }}>

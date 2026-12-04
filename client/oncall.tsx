@@ -93,7 +93,10 @@ function securityChip(job: OncallJobView, theme: Theme): { label: string; color:
 function jobChip(job: OncallJobView, theme: Theme, idle = "Not analyzed"): { label: string; color: string } {
   if (!job) return { label: idle, color: theme.colors.foregroundMuted };
   if (job.merged) return { label: "Merged", color: "#8957e5" };
-  if (job.state === "running") return { label: "Analyzing…", color: theme.colors.foregroundMuted };
+  if (job.state === "running") {
+    const label = job.stage === "reviewing" ? "Reviewing…" : job.stage === "fixing" ? "Fixing writing…" : "Analyzing…";
+    return { label, color: theme.colors.foregroundMuted };
+  }
   if (job.state === "failed") return { label: "Analysis failed", color: theme.colors.statusDanger };
   if (job.posted) return { label: "Replied", color: theme.colors.statusSuccess };
   if (job.fix) return { label: "Fix in progress", color: theme.colors.accent };
@@ -235,6 +238,44 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     );
   }
 
+  function renderReview(job: OncallJobView) {
+    const r = job?.review;
+    if (!r) return null;
+    const count = `${r.forYou.length} for you`;
+    return (
+      <View style={{ gap: 4 }}>
+        <Text style={{ ...muted, fontWeight: "600" }}>
+          {r.clean
+            ? "Writing review: clean"
+            : r.summary.startsWith("Writing review skipped")
+              ? "Writing review: not run"
+              : `Writing review: ${r.autoFixed} auto-fixed · ${count} · ${r.valeAfter} Vale warning${r.valeAfter === 1 ? "" : "s"}`}
+        </Text>
+        {r.summary ? <Text style={muted}>{r.summary}</Text> : null}
+        {r.forYou.map((f) => (
+          <View key={f.id} style={{ gap: 2 }}>
+            <Text style={{ color: theme.colors.statusWarning, fontSize: 13 }}>
+              {f.severity} · {f.rule} · {f.where}: {f.issue}
+            </Text>
+            <Text style={muted}>“{f.quote}”{f.suggestion ? ` → ${f.suggestion}` : ""}</Text>
+          </View>
+        ))}
+        {r.remainingVale.length ? (
+          <View style={{ gap: 2 }}>
+            <Text style={{ ...muted, fontWeight: "600" }}>Vale still flags</Text>
+            {r.remainingVale.slice(0, 6).map((f) => (
+              <Text key={f.id} style={muted}>
+                · {f.where} line {f.line}: {f.issue} (“{f.quote}”)
+              </Text>
+            ))}
+            {r.remainingVale.length > 6 ? <Text style={muted}>· and {r.remainingVale.length - 6} more</Text> : null}
+          </View>
+        ) : null}
+        {r.fixLog ? <Text style={muted}>What changed: {r.fixLog.slice(0, 600)}{r.fixLog.length > 600 ? "…" : ""}</Text> : null}
+      </View>
+    );
+  }
+
   function renderTriage(id: string, job: OncallJobView, destination: "jira" | "github") {
     const t = job?.triage;
     if (!t || job?.state !== "done") return job?.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{job.error}</Text> : null;
@@ -265,6 +306,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
             />
           </View>
         ) : null}
+        {renderReview(job)}
         {job.posted ? <Text style={muted}>Replied {timeAgo(job.posted.at)}</Text> : null}
         {renderAnalysis(id, job)}
       </View>

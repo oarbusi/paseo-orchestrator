@@ -117,24 +117,32 @@ export async function quickFilterJql(boardId: number, quickFilterId: number): Pr
 }
 
 /**
- * Top tickets of a board column, in board rank order, through a quick filter.
- * Tickets assigned to someone else are skipped (unassigned or assigned to the user are kept).
+ * Tickets of a board column, in board rank order, through a quick filter. Pages through the whole column
+ * unless `limit` caps it. Tickets assigned to someone else are skipped (unassigned or assigned to the user are kept).
  */
 export async function topColumnTickets(input: {
   boardId: number;
   quickFilterId: number;
   column: string;
-  limit: number;
+  limit?: number;
 }): Promise<{ tickets: JiraTicket[]; total: number }> {
   const [statuses, filter] = await Promise.all([
     columnStatusIds(input.boardId, input.column),
     quickFilterJql(input.boardId, input.quickFilterId),
   ]);
   const jql = `(${filter}) AND status in (${statuses.join(",")}) AND (assignee is EMPTY OR assignee = currentUser())`;
-  const page = await jira<{ total: number; issues: RawIssue[] }>(`/rest/agile/1.0/board/${input.boardId}/issue`, {
-    query: { jql, maxResults: String(input.limit), fields: FIELDS },
-  });
-  return { tickets: page.issues.map(toTicket), total: page.total };
+  const PAGE = 50;
+  const issues: RawIssue[] = [];
+  let total = 0;
+  while (!input.limit || issues.length < input.limit) {
+    const page = await jira<{ total: number; issues: RawIssue[] }>(`/rest/agile/1.0/board/${input.boardId}/issue`, {
+      query: { jql, startAt: String(issues.length), maxResults: String(PAGE), fields: FIELDS },
+    });
+    total = page.total;
+    issues.push(...page.issues);
+    if (!page.issues.length || issues.length >= total) break;
+  }
+  return { tickets: (input.limit ? issues.slice(0, input.limit) : issues).map(toTicket), total };
 }
 
 export async function getTicket(key: string): Promise<JiraTicket> {

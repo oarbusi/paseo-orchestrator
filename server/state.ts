@@ -86,7 +86,7 @@ export interface TicketTriage {
   planFirst?: boolean;
   planFirstReason?: string;
   error?: string;
-  /** Ticket `updated` timestamp the triage was based on; unchanged tickets are not re-triaged. */
+  /** Ticket `updated` timestamp the triage was based on; a newer ticket `updated` flags it "updated since triage" (never re-triaged automatically). */
   basedOn?: string;
 }
 
@@ -148,6 +148,37 @@ export interface OncallTriage {
 
 export type OncallJobKind = "help-triage" | "issue-triage" | "botpr-analysis" | "test-investigation" | "security-analysis" | "weekly-summary";
 
+/** One item from the pre-send writing review of a HELP triage. */
+export interface OncallReviewFinding {
+  /** Stable across rounds for the same rule, location and quote. */
+  id: string;
+  source: "vale" | "self-review";
+  /** Vale check name, or the self-review rule (cuts, framing, claims, accuracy…). */
+  rule: string;
+  severity: "blocker" | "high" | "medium" | "low";
+  where: "analysis" | "reply";
+  quote: string;
+  issue: string;
+  suggestion?: string;
+  /** Line in the analysis or reply, for Vale findings. */
+  line?: number;
+}
+
+export interface OncallReview {
+  at: string;
+  summary: string;
+  findings: OncallReviewFinding[];
+  /** Blocker/High, unsupported claims, and accuracy problems. Never auto-fixed. */
+  forYou: OncallReviewFinding[];
+  autoFixed: number;
+  fixLog: string;
+  valeBefore: number;
+  valeAfter: number;
+  /** Vale alerts left after the fix pass. */
+  remainingVale: OncallReviewFinding[];
+  clean: boolean;
+}
+
 /** What a security analysis says to do, parsed from its JSON verdict. */
 export interface SecurityVerdict {
   /** fix = a bump or code change is needed; covered = an open PR already fixes it; dismiss = not exploitable here; none = nothing to do (e.g. already fixed); wait = no patched version yet. */
@@ -173,6 +204,12 @@ export interface OncallJob {
   title: string;
   state: "running" | "done" | "failed";
   agentId?: string;
+  /** While running: what the job is doing after the first answer. */
+  stage?: "reviewing" | "fixing";
+  /** Internal guard: a follow-up turn of the same job is in flight. */
+  reviewing?: boolean;
+  /** Pre-send writing review of a HELP triage. */
+  review?: OncallReview;
   /** Version the job was based on (ticket updated time, CI state…); a change re-runs auto jobs. */
   basedOn?: string;
   startedAt: string;
@@ -205,7 +242,7 @@ export interface OncallState {
 
 export type DocType = "tech-design" | "scope" | "free-form";
 export type DocLength = "short" | "medium" | "long";
-export type DocStage = "gathering" | "drafting" | "reviewing" | "fixing" | "perspectives" | "ready" | "revising" | "publishing" | "commenting" | "failed" | "stopped";
+export type DocStage = "gathering" | "drafting" | "reviewing" | "fixing" | "perspectives" | "ready" | "revising" | "publishing" | "pulling" | "commenting" | "failed" | "stopped";
 export type DocSeverity = "blocker" | "high" | "medium" | "low";
 
 export interface DocFinding {
@@ -263,8 +300,8 @@ export interface DocEntry {
   valeSent?: string[];
   /** Perspectives review: independent reader personas plus a synthesis (reported, never applied). */
   perspectives?: { state: "running" | "done" | "failed"; at: string; personas: Array<{ name: string; who: string }>; synthesis?: string; error?: string };
-  /** The published Google Doc. */
-  google?: { docId: string; url: string; publishedAt: string };
+  /** The published Google Doc. `imported`: the doc already existed and its content became the draft. */
+  google?: { docId: string; url: string; publishedAt: string; imported?: boolean };
   /** Comment resolutions from "Process comments", newest last. */
   comments?: Array<{ commentId: string; author: string; comment: string; quote: string; action: "suggested" | "not-changed"; explanation: string; at: string }>;
   commentsProcessedAt?: string;

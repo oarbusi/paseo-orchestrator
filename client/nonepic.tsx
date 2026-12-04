@@ -121,7 +121,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               : data?.status === "triaging"
                 ? "Triage agents are working…"
                 : data?.runAt
-                  ? `Last triage ${timeAgo(data.runAt)} · top ${tickets.filter((t) => t.inQueue).length} of ${data.total ?? "?"} in the column`
+                  ? `Last triage ${timeAgo(data.runAt)} · ${tickets.filter((t) => t.inQueue).length} of ${data.total ?? "?"} in the column`
                   : "Not triaged yet."}
           </Text>
         </View>
@@ -143,7 +143,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
       {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
       {isLoading ? <Text style={muted}>Loading…</Text> : null}
       {!isLoading && tickets.length === 0 && !running ? (
-        <Text style={muted}>Press "Triage non-epic" to pull the top tickets from the board and triage them.</Text>
+        <Text style={muted}>Press "Triage non-epic" to pull the Ready for Work tickets from the board and triage them.</Text>
       ) : null}
 
       {tickets.map((t) => {
@@ -188,12 +188,16 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               </View>
               <View style={{ gap: 4, alignItems: "flex-end" }}>
                 <Chip label={chip.label} color={chip.color} theme={theme} />
+                {t.triage.updatedSinceTriage && !t.started ? <Chip label="Updated since triage" color={theme.colors.statusWarning} theme={theme} /> : null}
                 {t.triage.confidence && t.triage.state === "done" && !t.started ? (
                   <Text style={muted}>{t.triage.confidence} confidence</Text>
                 ) : null}
               </View>
             </View>
 
+            {t.triage.updatedSinceTriage && !t.started ? (
+              <Text style={{ ...body, color: theme.colors.statusWarning }}>Updated in Jira since this was triaged. Consider a re-triage.</Text>
+            ) : null}
             {t.triage.summary ? <Text style={body}>{t.triage.summary}</Text> : null}
             {t.triage.planFirst && !t.started ? (
               <Text style={{ ...body, color: theme.colors.statusWarning }}>
@@ -266,7 +270,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               ) : null}
               <Button theme={theme} primary={t.pr?.state === "MERGED" && !t.jira?.done} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {!t.started && t.triage.state !== "running" && t.triage.state !== "pending" ? (
-                <Button theme={theme} label="Re-triage" onPress={() => void act(`re:${t.key}`, () => retriageCall({ key: t.key }))} />
+                <Button theme={theme} primary={t.triage.updatedSinceTriage} label="Re-triage" onPress={() => void act(`re:${t.key}`, () => retriageCall({ key: t.key }))} />
               ) : null}
               <Button
                 theme={theme}

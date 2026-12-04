@@ -52,12 +52,11 @@ export const JIRA_KEYCHAIN_SERVICE = "paseo-jira";
 /** Projects the agents' read-only Jira MCP is allowed to see. Enforced server-side. */
 export const JIRA_PROJECTS = ["CLOUDP", "HELP"] as const;
 
-/** Non-epic weeks: board, quick filter and column to pull from, and how many tickets to triage. */
+/** Non-epic weeks: board, quick filter and column to pull from (every ticket in the column is triaged). */
 export const NON_EPIC = {
   boardId: 0,
   quickFilterId: 0,
   column: "Ready for Work",
-  limit: 10,
   inProgressStatus: "In Progress",
 };
 

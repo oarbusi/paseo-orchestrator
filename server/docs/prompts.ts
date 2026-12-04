@@ -19,7 +19,7 @@ export function briefMarkdown(doc: DocEntry): string {
     `- **Type:** ${TYPES[doc.type]}`,
     `- **Audience:** ${doc.audience || "(not given)"}`,
     `- **Target length:** ${LENGTHS[doc.length]}`,
-    doc.existingDoc ? `- **Existing Google Doc:** ${doc.existingDoc}` : "",
+    doc.existingDoc ? `- **Existing Google Doc:** ${doc.existingDoc} (its current content is the starting draft; later changes are suggested)` : "",
     "",
     "## Author's thinking",
     "",
@@ -200,22 +200,63 @@ If this asks for a change, make it in draft.md. If it is a question, answer it w
 Reply in English, briefly: your answer, or what you changed.`;
 }
 
+/** Seed draft.md from an existing Google Doc that already has content, without rewriting it. */
+export function importPrompt(input: { docId: string }): string {
+  return `Pick up an existing Google Doc as the starting draft for this document: ${input.docId}.
+
+1. Find the Google Docs tools with ToolSearch ("google docs read").
+2. Read the doc with read_doc, commentsIncluded: true.
+3. Write the doc's current content to draft.md in your working directory, as markdown, faithfully:
+   - Keep every heading, paragraph, list, table and link, in the same order and with the same wording.
+   - Do not rewrite, shorten, improve, reorder, summarize or add anything. Later review steps do the editing.
+   - Do not copy comment text into the draft.
+   - If the doc's first body line is an authorship line, keep it; otherwise don't add one.
+4. If the doc is empty (no body text beyond a title line), don't create draft.md.
+
+Only read the doc. Don't edit, share, move, copy or delete anything.
+Reply in English in one sentence: whether you wrote draft.md and how many words it has.`;
+}
+
+/** Rewrite draft.md from the doc as the author currently has it, so their own edits become the base. */
+export function pullPrompt(input: { docId: string }): string {
+  return `Pull the author's current version of the Google Doc ${input.docId} into draft.md in your working directory.
+
+1. Find the Google Docs tools with ToolSearch ("google docs read").
+2. Read the doc with read_doc. It returns the accepted text (not pending suggestions).
+3. Rewrite draft.md as markdown from that text, faithfully: keep every heading, paragraph, list, table and link, in the same order and wording. The author may have edited the doc by hand; those edits are authoritative. Do not improve, shorten, reorder or add anything.
+4. Don't copy comment text into the draft.
+
+Only read the doc. Don't edit, share, move, copy or delete anything.
+Reply in English in one sentence: how many words draft.md has now.`;
+}
+
 export function publishPrompt(input: { title: string; folderId: string; existingDocId: string | null }): string {
   if (input.existingDocId) {
-    return `Publish draft.md (in your working directory) into an existing Google Doc: ${input.existingDocId}.
+    return `Suggest the changes in draft.md (in your working directory) to an existing Google Doc: ${input.existingDocId}.
+
+The author accepts or rejects your suggestions and may edit the doc by hand. Their current doc is authoritative.
 
 1. Find the Google Docs tools with ToolSearch ("google docs read update").
-2. Read the doc with read_doc. If its body already has text beyond a title line, do not change it: reply with {"error": "The existing doc already has content."}.
-3. Otherwise insert the content of draft.md with update_doc (writeControl.writeMode "EDIT"): insert the text at the end of the body, then style "#" lines as TITLE, "##" as HEADING_2, "###" as HEADING_3, list lines as bullets, and **bold** as bold. Remove the markdown markers from the inserted text. Tables may be inserted as plain rows if needed.
-4. Only use read_doc and update_doc. Don't share, move, copy or delete anything.
+2. Read the doc with read_doc, and read draft.md. If last-suggested.md exists, read it: it is what draft.md was when you last suggested changes to this doc. If it doesn't exist, treat the doc's current text as the previous state.
+3. Work out what still needs to change: compare last-suggested.md (or the doc) with draft.md. The doc may already contain some of those changes (the author accepted them), and the author may have rejected others or edited the text themselves.
+4. For each change that is still missing from the doc, apply it as a suggested edit:
+   - Use update_doc with writeControl {"writeMode": "SUGGEST"} (never "EDIT").
+   - Insert additions as suggested insertions, remove deletions as suggested deletions, and propose rewrites as a deletion plus an insertion.
+   - Adapt the change to the doc's current wording. Never revert, delete or overwrite text the author wrote or kept; if a change no longer makes sense against their edit, skip it.
+   - Don't re-propose a change the author already rejected: only propose what changed in draft.md since last-suggested.md.
+   - Leave every passage that already matches untouched.
+5. Never replace or clear the whole body, and never use EDIT mode or any direct write.
+6. If nothing is missing, make no suggestions.
+7. Finally, rewrite draft.md as markdown for the intended result: the doc's current accepted text with the changes you suggested applied, including the author's own edits. Keep headings, lists, tables and links. This keeps the local draft in step with the doc.
+8. Only use read_doc and update_doc. Don't share, move, copy or delete anything.
 
-Reply with only a JSON object in a \`\`\`json code block: {"docId": "...", "url": "https://docs.google.com/document/d/<id>/edit"} or {"error": "..."}`;
+Reply with only a JSON object in a \`\`\`json code block: {"docId": "...", "url": "https://docs.google.com/document/d/<id>/edit", "suggested": <number of suggested edits>} or {"error": "..."}`;
   }
   return `Publish draft.md (in your working directory) as a new Google Doc.
 
 1. Find the Google Drive create_file tool with ToolSearch ("google drive create file").
 2. Call it once with: title "${input.title.replace(/"/g, "'")}", textContent = the full content of draft.md exactly as it is, contentMimeType "text/markdown"${input.folderId ? `, parentId "${input.folderId}"` : ""}. Leave disableConversionToGoogleType unset, so Drive converts the markdown into a formatted Google Doc.
-3. Google's markdown import leaves literal "**" in table cells. Find the Google Docs update_doc tool with ToolSearch and call it once on the new doc with writeControl {"writeMode": "EDIT"} and one replaceAllText request: containsText {"text": "**", "matchCase": true}, replaceText "".
+3. Google's markdown import leaves literal "**" in table cells. Find the Google Docs update_doc tool with ToolSearch and call it once on the new doc with writeControl {"writeMode": "EDIT"} and one replaceAllText request: containsText {"text": "**", "matchCase": true}, replaceText "". This is the only direct edit: it runs on the empty doc this step just created, before anyone else sees it. Never use EDIT on a doc that already existed.
 4. Don't share, move, copy or delete anything, and don't create more than one file.
 
 Reply with only a JSON object in a \`\`\`json code block: {"docId": "<file id>", "url": "https://docs.google.com/document/d/<file id>/edit"} or {"error": "..."}`;

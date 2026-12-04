@@ -4,7 +4,8 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { META } from "../config";
 import { answerReadOnly } from "../review-loop";
 import { setPaseo } from "../runtime";
-import type { DocAgentMeta } from "./pipeline";
+import { loadState, type DocEntry } from "../state";
+import { googleDocId, type DocAgentMeta } from "./pipeline";
 
 type PermissionRequest = Parameters<typeof answerReadOnly>[2];
 
@@ -23,14 +24,74 @@ function inside(dir: string, path: unknown): boolean {
   return !rel.startsWith("..") && !isAbsolute(rel);
 }
 
+/** Google Doc IDs mentioned as sources (or in the author's thinking): read-only material. */
+function referencedDocIds(doc: DocEntry | undefined): Set<string> {
+  const ids = new Set<string>();
+  const text = [...(doc?.sources ?? []), doc?.thinking ?? ""].join("\n");
+  for (const m of text.matchAll(/\/document\/d\/([\w-]{20,})/g)) ids.add(m[1]);
+  return ids;
+}
+
+/**
+ * Google Docs writes are allowed only for the doc this task is handling:
+ * - a source doc is never touched, even if the writer read its content;
+ * - a doc that already existed (picked up, or passed as a publish target) only accepts SUGGEST;
+ * - a doc created by this plugin may be cleaned up with EDIT while publishing.
+ * Reading any doc is fine; only writes are gated here.
+ */
+async function googleWrite(meta: DocAgentMeta, req: PermissionRequest): Promise<true | string> {
+  const doc = (await loadState()).docs[meta.doc];
+  const isUpdate = /_docs__update_doc$/i.test(req.name ?? "");
+  if (!isUpdate) {
+    // create_file: only when this doc has no Google Doc yet and isn't already targeting an existing one.
+    return doc?.google?.docId || doc?.existingDoc
+      ? "This doc already has a Google Doc; use Suggest changes instead of creating another."
+      : true;
+  }
+  const target = typeof req.input?.documentId === "string" ? req.input.documentId : "";
+  if (!target) return "update_doc must name the document to update.";
+  const handled = [doc?.google?.docId, googleDocId(doc?.existingDoc)].filter((id): id is string => !!id);
+  if (referencedDocIds(doc).has(target) && !handled.includes(target)) {
+    return "That Google Doc is only a source. Docs agents never change a document they read.";
+  }
+  if (handled.length && !handled.includes(target)) return "Only the doc this task is handling may be edited.";
+  const control = req.input?.writeControl as { writeMode?: unknown } | undefined;
+  // Google treats an omitted mode as EDIT.
+  const mode = typeof control?.writeMode === "string" ? control.writeMode.toUpperCase() : "EDIT";
+  if (!handled.length) {
+    // Initial publish: create_file just made the doc, so its id isn't in state yet. The only direct
+    // edit allowed is the markdown-import cleanup ("**" → "") on that new doc; anything else is refused.
+    const requests = Array.isArray(req.input?.requests) ? req.input.requests : [];
+    const cleanupOnly = requests.length > 0 && requests.every(isImportCleanup);
+    return cleanupOnly ? true : "Only the Google Doc created by this publish step may be changed, and only to clean up import artifacts.";
+  }
+  if ((doc?.google || doc?.existingDoc) && mode !== "SUGGEST") {
+    return 'Changes to an existing doc must be suggestions (writeControl {"writeMode": "SUGGEST"}).';
+  }
+  return true;
+}
+
+/** The single replaceAllText request that removes literal "**" left by Google's markdown import. */
+function isImportCleanup(request: unknown): boolean {
+  if (!request || typeof request !== "object") return false;
+  const replace = (request as Record<string, unknown>).replaceAllText;
+  if (!replace || typeof replace !== "object") return false;
+  const criteria = (replace as Record<string, unknown>).containsText;
+  if (!criteria || typeof criteria !== "object") return false;
+  return (criteria as Record<string, unknown>).text === "**" && (replace as Record<string, unknown>).replaceText === "";
+}
+
 async function answer(paseo: PaseoApi, meta: DocAgentMeta, agentId: string, req: PermissionRequest): Promise<void> {
   const ref = paseo.agents.ref(agentId);
   const allow = () => ref.respondToPermission({ requestId: req.id, response: { behavior: "allow" } });
   const deny = (message: string) => ref.respondToPermission({ requestId: req.id, response: { behavior: "deny", message } });
   const name = req.name ?? "";
   // Publishing and comment processing: the writer may create a Doc and edit/suggest in Docs, nothing else
-  // (no share, trash, copy, move or Drive metadata changes).
-  if (meta.docRole === "writer" && req.kind === "tool" && /^mcp__.*google.?(drive__create_file|docs__update_doc)$/i.test(name)) return allow();
+  // (no share, trash, copy, move or Drive metadata changes). Google Docs writes are scoped to the handled doc.
+  if (meta.docRole === "writer" && req.kind === "tool" && /^mcp__.*google.?(drive__create_file|docs__update_doc)$/i.test(name)) {
+    const verdict = await googleWrite(meta, req);
+    return verdict === true ? allow() : deny(verdict);
+  }
   if (req.kind === "tool" && name.startsWith("mcp__")) {
     if (READ_TOOL.test(name) && !WRITE_TOOL.test(name)) return allow();
     return deny("Docs agents may only read from connected tools.");
