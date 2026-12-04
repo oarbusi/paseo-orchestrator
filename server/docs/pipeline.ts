@@ -11,7 +11,7 @@ import { getTicket, myself } from "../jira";
 import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { profileName, settings, writingDir } from "../settings";
-import { loadState, updateState, type DocEntry, type DocFinding, type DocLength, type DocRound, type DocSeverity, type DocType } from "../state";
+import { loadState, updateState, type DocEntry, type DocFinding, type DocJob, type DocLength, type DocRound, type DocSeverity, type DocType } from "../state";
 import { gitCommit, guidePrompt, rulesDir, slugify, templateFor, wordCount } from "./files";
 import { briefMarkdown, commentsPrompt, importPrompt, publishPrompt, pullPrompt, draftPrompt, fixPrompt, gatherPrompt, personasPrompt, perspectivePrompt, revisePrompt, selfReviewPrompt, synthesisPrompt } from "./prompts";
 import { runVale, type ValeAlert } from "./vale";
@@ -438,6 +438,7 @@ async function runPipeline(paseo: PaseoApi, slug: string, runId: string, from: F
     await archive(paseo, doc.agents.writer);
     log(slug, "ready");
     await notify("Doc ready for you", `${doc.title}: ${forYou ? `${forYou} item(s) need you` : "no open items"}`, `docs:${slug}:${runId}`);
+    void drainQueue(paseo, slug);
   } catch (error) {
     if (error instanceof Stale) {
       log(slug, "stopped (stale run)");
@@ -446,7 +447,10 @@ async function runPipeline(paseo: PaseoApi, slug: string, runId: string, from: F
     const message = (error as Error).message;
     console.error(`[docs] ${slug}: failed:`, message);
     const doc = (await loadState()).docs[slug];
-    if (doc?.runId === runId) await patchDoc(slug, { stage: "failed", error: message.slice(0, 500) });
+    if (doc?.runId === runId) {
+      await patchDoc(slug, { stage: "failed", error: message.slice(0, 500) });
+      void drainQueue(paseo, slug);
+    }
   }
 }
 
@@ -524,7 +528,14 @@ export async function resumeDoc(paseo: PaseoApi, slug: string): Promise<{ ok: bo
 export async function stopDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc) return { ok: false, message: "Unknown doc." };
-  await patchDoc(slug, { stage: "stopped", detail: "Stopped by you", runId: randomUUID() });
+  await patchDoc(slug, (d) => {
+    d.stage = "stopped";
+    d.detail = "Stopped by you";
+    d.runId = randomUUID();
+    // Stopping also drops what was waiting behind the current step.
+    for (const r of d.revisions ?? []) if (r.state === "queued") Object.assign(r, { state: "skipped", reply: "Stopped by you." });
+    d.queue = [];
+  });
   // Archiving ends the agents' turns; the pipeline notices the new runId and stops.
   await Promise.all([doc.agents.researcher, doc.agents.writer, ...(doc.agents.reviewers ?? []).slice(-1)].map((id) => archive(paseo, id)));
   return { ok: true, message: "Stopped." };
@@ -558,7 +569,18 @@ export function isBusy(doc: DocEntry, staleMs = DRAFT_TIMEOUT_MS): boolean {
   return BUSY.includes(doc.stage) && Date.now() - new Date(doc.updatedAt).getTime() < staleMs;
 }
 
-/** Fix it (for a For-you finding) or Ask the writer (free text). Runs in the background. */
+/** What stops a revise request from being accepted (now or when its turn comes), or null. */
+function reviseProblem(doc: DocEntry, input: { instruction: string; findingId?: string }): string | null {
+  if (!existsSync(join(doc.dir, "draft.md"))) return "There is no draft yet.";
+  if (input.findingId && !doc.forYou.some((f) => f.id === input.findingId)) return "That item is no longer open.";
+  if (!input.findingId && !input.instruction.trim()) return "Tell the writer what you want.";
+  return null;
+}
+
+/**
+ * Fix it (for a For-you finding) or Ask the writer (free text). Runs in the background. While the doc is
+ * busy the request is queued and runs, in order, when the current step finishes.
+ */
 export async function reviseDoc(
   paseo: PaseoApi,
   slug: string,
@@ -566,20 +588,90 @@ export async function reviseDoc(
 ): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc) return { ok: false, message: "Unknown doc." };
-  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
-  if (!existsSync(join(doc.dir, "draft.md"))) return { ok: false, message: "There is no draft yet." };
+  const problem = reviseProblem(doc, input);
+  if (problem) return { ok: false, message: problem };
+  if (!isBusy(doc) && !doc.queue?.length) return startRevise(paseo, slug, input);
+  if (input.findingId && doc.revisions?.some((r) => r.findingId === input.findingId && (r.state === "queued" || r.state === "running"))) {
+    return { ok: true, message: "Already queued or running." };
+  }
   const finding = input.findingId ? doc.forYou.find((f) => f.id === input.findingId) : undefined;
-  if (input.findingId && !finding) return { ok: false, message: "That item is no longer open." };
-  if (!finding && !input.instruction.trim()) return { ok: false, message: "Tell the writer what you want." };
+  const at = new Date().toISOString();
+  await patchDoc(slug, (d) => {
+    d.queue = [...(d.queue ?? []), { at, kind: "revise", instruction: input.instruction, findingId: input.findingId }];
+    d.revisions = [...(d.revisions ?? []), { at, instruction: input.instruction, findingId: input.findingId, quote: finding?.quote, state: "queued" as const }].slice(-50);
+  });
+  void drainQueue(paseo, slug);
+  return { ok: true, message: queuedMessage(doc) };
+}
+
+function queuedMessage(doc: DocEntry): string {
+  const ahead = (doc.queue?.length ?? 0) + 1;
+  return ahead > 1 ? `Queued (${ahead} waiting); it runs when the current step finishes.` : "Queued; it runs when the current step finishes.";
+}
+
+/**
+ * Starts the next queued step if the doc is idle. Called whenever a step ends. A step that can't run any
+ * more (its finding is gone, no draft) is recorded and skipped so it never blocks the ones behind it.
+ */
+async function drainQueue(paseo: PaseoApi, slug: string): Promise<void> {
+  for (;;) {
+    const doc = (await loadState()).docs[slug];
+    if (!doc || !doc.queue?.length || isBusy(doc)) return;
+    let job: DocJob | undefined;
+    await updateState((st) => {
+      job = st.docs[slug]?.queue?.shift();
+    });
+    if (!job) return;
+    const result =
+      job.kind === "revise"
+        ? await startRevise(paseo, slug, { instruction: job.instruction ?? "", findingId: job.findingId }, job.at)
+        : job.kind === "publish"
+          ? await publishDoc(paseo, slug, true)
+          : job.kind === "comments"
+            ? await processComments(paseo, slug, true)
+            : await pullDoc(paseo, slug, true);
+    if (result.ok) return; // running; its end drains the next one
+    const message = result.message;
+    const at = job.at;
+    await patchDoc(slug, (d) => {
+      const r = d.revisions?.find((x) => x.at === at);
+      if (r) Object.assign(r, { state: "skipped", reply: message });
+      else d.error = `Queued step skipped: ${message}`;
+    });
+  }
+}
+
+/** Restarts the queue of any doc left idle with steps waiting (e.g. after a plugin reload lost a run). */
+export async function resumeQueues(paseo: PaseoApi): Promise<void> {
+  for (const doc of Object.values((await loadState()).docs)) {
+    if (doc.queue?.length && !isBusy(doc)) void drainQueue(paseo, doc.slug);
+  }
+}
+
+/** Starts a revision now. `queuedAt`: the entry in `revisions` a queued request already has. */
+async function startRevise(
+  paseo: PaseoApi,
+  slug: string,
+  input: { instruction: string; findingId?: string },
+  queuedAt?: string,
+): Promise<{ ok: boolean; message: string }> {
+  const doc = (await loadState()).docs[slug];
+  if (!doc) return { ok: false, message: "Unknown doc." };
+  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
+  const problem = reviseProblem(doc, input);
+  if (problem) return { ok: false, message: problem };
+  const finding = input.findingId ? doc.forYou.find((f) => f.id === input.findingId) : undefined;
   const runId = randomUUID();
   const previousStage = doc.stage === "failed" || doc.stage === "stopped" ? "ready" : doc.stage;
-  const at = new Date().toISOString();
+  const at = queuedAt ?? new Date().toISOString();
   await patchDoc(slug, (d) => {
     d.runId = runId;
     d.stage = "revising";
     d.detail = finding ? `Writer fixing: “${finding.quote.slice(0, 60)}”` : "Writer working on your request";
     d.error = undefined;
-    d.revisions = [...(d.revisions ?? []), { at, instruction: input.instruction, findingId: finding?.id, quote: finding?.quote, state: "running" as const }].slice(-50);
+    const queued = queuedAt ? d.revisions?.find((x) => x.at === queuedAt) : undefined;
+    if (queued) queued.state = "running";
+    else d.revisions = [...(d.revisions ?? []), { at, instruction: input.instruction, findingId: finding?.id, quote: finding?.quote, state: "running" as const }].slice(-50);
   });
   void (async () => {
     const setRevision = (patch: Record<string, unknown>) =>
@@ -605,11 +697,13 @@ export async function reviseDoc(
         if (finding) d.forYou = d.forYou.filter((f) => f.id !== finding.id);
       });
       await archive(paseo, writer);
+      void drainQueue(paseo, slug);
     } catch (error) {
       if (error instanceof Stale) return;
       const message = (error as Error).message;
       await setRevision({ state: "failed", reply: message.slice(0, 500) });
       await patchDoc(slug, { stage: previousStage === "revising" ? "ready" : previousStage, detail: undefined, error: message.slice(0, 500) });
+      void drainQueue(paseo, slug);
     }
   })();
   return { ok: true, message: finding ? "The writer is fixing it…" : "Sent to the writer…" };
@@ -630,11 +724,22 @@ async function writerJob(
   stage: DocEntry["stage"],
   detail: string,
   work: (doc: DocEntry, writer: string, runId: string) => Promise<void>,
+  /** Set when the step is leaving the queue: it starts now instead of queueing again. */
+  fromQueue: boolean,
+  kind: Exclude<DocJob["kind"], "revise">,
 ): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc) return { ok: false, message: "Unknown doc." };
-  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
   if (!existsSync(join(doc.dir, "draft.md"))) return { ok: false, message: "There is no draft yet." };
+  if (!fromQueue && (isBusy(doc) || doc.queue?.length)) {
+    if (doc.queue?.some((j) => j.kind === kind)) return { ok: true, message: "Already queued." };
+    await patchDoc(slug, (d) => {
+      d.queue = [...(d.queue ?? []), { at: new Date().toISOString(), kind }];
+    });
+    void drainQueue(paseo, slug);
+    return { ok: true, message: queuedMessage(doc) };
+  }
+  if (isBusy(doc)) return { ok: false, message: "The doc is busy; try again when the current step finishes." };
   const runId = randomUUID();
   await patchDoc(slug, { runId, stage, detail, error: undefined });
   log(slug, detail);
@@ -646,11 +751,13 @@ async function writerJob(
       await ensureCurrent(slug, runId);
       await patchDoc(slug, { stage: "ready", detail: undefined });
       await archive(paseo, writer);
+      void drainQueue(paseo, slug);
     } catch (error) {
       if (error instanceof Stale) return;
       const message = (error as Error).message;
       console.error(`[docs] ${slug}: ${stage} failed:`, message);
       await patchDoc(slug, { stage: "ready", detail: undefined, error: message.slice(0, 500) });
+      void drainQueue(paseo, slug);
     }
   })();
   return { ok: true, message: `${detail}…` };
@@ -661,7 +768,7 @@ async function writerJob(
  * the local changes as suggested edits; otherwise the writer creates a new doc or fills an empty existing
  * doc. Only on the user's click, and a doc that already existed is only ever changed as suggestions.
  */
-export async function publishDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+export async function publishDoc(paseo: PaseoApi, slug: string, fromQueue = false): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   const suggesting = !!doc?.google;
   return writerJob(paseo, slug, "publishing", suggesting ? "Suggesting changes in Google Docs" : "Publishing to Google Docs", async (d, writer, runId) => {
@@ -694,11 +801,11 @@ export async function publishDoc(paseo: PaseoApi, slug: string): Promise<{ ok: b
     } else {
       await notify("Doc published", `${d.title}: ${url}`, `docs-pub:${slug}:${at}`);
     }
-  });
+  }, fromQueue, "publish");
 }
 
 /** Turn open Google Doc comments into suggested edits (or explained non-changes), then pull the text back. */
-export async function processComments(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+export async function processComments(paseo: PaseoApi, slug: string, fromQueue = false): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc?.google) return { ok: false, message: "Publish the doc first." };
   return writerJob(paseo, slug, "commenting", "Processing Google Doc comments", async (d, writer, runId) => {
@@ -730,18 +837,18 @@ export async function processComments(paseo: PaseoApi, slug: string): Promise<{ 
     await patchDoc(slug, { comments: all, commentsProcessedAt: at, words });
     const suggested = resolutions.filter((r) => r.action === "suggested").length;
     await notify("Comments processed", `${d.title}: ${resolutions.length} comment(s), ${suggested} suggestion(s)`, `docs-com:${slug}:${at}`);
-  });
+  }, fromQueue, "comments");
 }
 
 /** Pull the author's current version of the linked Google Doc into draft.md (their edits included). */
-export async function pullDoc(paseo: PaseoApi, slug: string): Promise<{ ok: boolean; message: string }> {
+export async function pullDoc(paseo: PaseoApi, slug: string, fromQueue = false): Promise<{ ok: boolean; message: string }> {
   const doc = (await loadState()).docs[slug];
   if (!doc?.google) return { ok: false, message: "Link a Google Doc first." };
   return writerJob(paseo, slug, "pulling", "Pulling the Google Doc", async (d, writer) => {
     await pullIntoDraft(paseo, d, writer);
     await gitCommit(d.dir, "Pulled the Google Doc");
     await notify("Draft pulled from Google Doc", d.title, `docs-pull:${slug}:${new Date().toISOString()}`);
-  });
+  }, fromQueue, "pull");
 }
 
 /** Commits that touched the draft, newest first. */

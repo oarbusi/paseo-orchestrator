@@ -36,6 +36,7 @@ export async function docsList(): Promise<{ items: DocItem[]; valeInstalled: boo
       hidden: !!d.hiddenAt,
       perspectives: d.perspectives ?? null,
       revisions: d.revisions ?? [],
+      queue: (d.queue ?? []).map((j) => ({ at: j.at, kind: j.kind })),
       google: d.google ?? null,
       comments: d.comments ?? [],
       commentsProcessedAt: d.commentsProcessedAt ?? null,

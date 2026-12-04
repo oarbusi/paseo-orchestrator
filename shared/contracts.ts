@@ -486,9 +486,11 @@ const docItem = z.object({
       quote: z.string().optional(),
       reply: z.string().optional(),
       commit: z.string().optional(),
-      state: z.enum(["running", "done", "failed"]),
+      state: z.enum(["queued", "running", "done", "failed", "skipped"]),
     }),
   ),
+  /** Writer steps waiting for the current step to finish. */
+  queue: z.array(z.object({ at: z.string(), kind: z.enum(["revise", "publish", "comments", "pull"]) })),
 });
 export type DocItem = z.infer<typeof docItem>;
 

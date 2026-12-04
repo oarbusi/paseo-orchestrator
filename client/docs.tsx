@@ -311,7 +311,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
 
   // ---------- detail ----------
 
-  function renderFinding(d: DocItem, f: DocFindingView, busy: boolean) {
+  function renderFinding(d: DocItem, f: DocFindingView) {
     return (
       <View key={f.id} style={{ gap: 6, borderLeftWidth: 3, borderLeftColor: severityColor(f, theme), paddingLeft: 10 }}>
         <Text style={{ ...muted, fontWeight: "600" }}>
@@ -328,10 +328,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
             theme={theme}
             primary
             label="Fix it"
-            onPress={() => {
-              if (busy) return void toast.show("The doc is busy; wait for the current step.", { variant: "warning" });
-              void act(() => reviseCall({ slug: d.slug, findingId: f.id, instruction: instructions[f.id] ?? "" }));
-            }}
+            onPress={() => void act(() => reviseCall({ slug: d.slug, findingId: f.id, instruction: instructions[f.id] ?? "" }))}
           />
           <Button theme={theme} label="Dismiss" onPress={() => void act(() => dismissCall({ slug: d.slug, id: f.id }))} />
         </View>
@@ -406,21 +403,22 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
             <Chip label={chip.label} color={chip.color} theme={theme} />
           </View>
           {running && d.detail ? <Text style={muted}>{d.detail}…</Text> : null}
+          {d.queue.length ? <Text style={muted}>{d.queue.length} step(s) queued; each runs when the one before it finishes.</Text> : null}
           {d.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{d.error}</Text> : null}
           <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
             {running ? <Button theme={theme} label="Stop" onPress={() => void act(() => stopCall({ slug: d.slug }))} /> : null}
             {d.stage === "failed" || d.stage === "stopped" ? (
               <Button theme={theme} primary label="Resume" onPress={() => void act(() => resumeCall({ slug: d.slug }))} />
             ) : null}
-            {d.stage === "ready" && !d.google ? (
+            {(d.stage === "ready" || running) && !d.google ? (
               <Button theme={theme} primary label="Publish to Google Docs" onPress={() => void act(() => publishCall({ slug: d.slug }))} />
             ) : null}
-            {d.google && d.stage === "ready" ? (
+            {d.google && (d.stage === "ready" || running) ? (
               <Button theme={theme} primary label="Suggest changes" onPress={() => void act(() => publishCall({ slug: d.slug }))} />
             ) : null}
             {d.google ? <Button theme={theme} primary label="Open Google Doc" onPress={() => void openExternalUrl(d.google!.url)} /> : null}
-            {d.google && !running ? <Button theme={theme} label="Process comments" onPress={() => void act(() => commentsCall({ slug: d.slug }))} /> : null}
-            {d.google && !running ? <Button theme={theme} label="Pull from Google Doc" onPress={() => void act(() => pullCall({ slug: d.slug }))} /> : null}
+            {d.google ? <Button theme={theme} label="Process comments" onPress={() => void act(() => commentsCall({ slug: d.slug }))} /> : null}
+            {d.google ? <Button theme={theme} label="Pull from Google Doc" onPress={() => void act(() => pullCall({ slug: d.slug }))} /> : null}
             {d.stage === "ready" && !d.google ? <Button theme={theme} label="Run review again" onPress={() => void act(() => resumeCall({ slug: d.slug }))} /> : null}
             {d.writerId && navigation ? (
               <Button theme={theme} label="Writer session" onPress={() => navigation.openAgent({ agentId: d.writerId!, focusHost: navigation.supportsFocusHost || undefined })} />
@@ -453,7 +451,7 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
           <View style={section}>
             <Text style={heading}>For you ({d.forYou.length})</Text>
             <Text style={muted}>Never fixed automatically: these need your judgment or facts only you have.</Text>
-            {d.forYou.map((f) => renderFinding(d, f, running))}
+            {d.forYou.map((f) => renderFinding(d, f))}
           </View>
         ) : null}
 
@@ -475,16 +473,13 @@ export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
             theme={theme}
             primary
             label="Send"
-            onPress={() => {
-              if (running) return void toast.show("The doc is busy; wait for the current step.", { variant: "warning" });
-              void act(() => reviseCall({ slug: d.slug, instruction: ask })).then((ok) => ok && setAsk(""));
-            }}
+            onPress={() => void act(() => reviseCall({ slug: d.slug, instruction: ask })).then((ok) => ok && setAsk(""))}
           />
           {revisions.map((r) => (
             <View key={r.at} style={{ gap: 2, borderLeftWidth: 2, borderLeftColor: theme.colors.border, paddingLeft: 8 }}>
               <Text style={muted}>
                 {r.quote ? `Fix it: “${r.quote.slice(0, 60)}”` : "You asked"} · {timeAgo(r.at)}
-                {r.state === "running" ? " · working…" : r.state === "failed" ? " · failed" : ""}
+                {r.state === "running" ? " · working…" : r.state === "queued" ? " · queued" : r.state === "skipped" ? " · skipped" : r.state === "failed" ? " · failed" : ""}
               </Text>
               {r.instruction ? <Text style={body}>{r.instruction}</Text> : null}
               {r.reply ? <Markdown>{r.reply}</Markdown> : null}

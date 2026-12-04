@@ -28,7 +28,7 @@ import { registerDocsHooks } from "./server/docs/hooks";
 import { registerConsultHooks } from "./server/consult";
 import { discardReplyDraft, listReplies, postReplyDraft } from "./server/replies";
 import { repliesDiscardRpc, repliesListRpc, repliesPostRpc } from "./shared/contracts";
-import { createDoc, processComments, publishDoc, pullDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
+import { createDoc, processComments, publishDoc, pullDoc, dismissFinding, draftDiff, draftHistory, readDraft, resumeDoc, resumeQueues, reviseDoc, setDocHidden, stopDoc } from "./server/docs/pipeline";
 import { docsList } from "./server/docs/view";
 import { docsCommentsRpc, docsPublishRpc, docsPullRpc, docsCreateRpc, docsDiffRpc, docsDismissRpc, docsDraftRpc, docsHideRpc, docsListRpc, docsResumeRpc, docsReviseRpc, docsStopRpc } from "./shared/contracts";
 
@@ -120,6 +120,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(repliesDiscardRpc, ({ id }) => discardReplyDraft(id));
   server.handle(docsListRpc, (_input, { paseo }) => {
     setPaseo(paseo);
+    // The page polls this: a queue left waiting on an idle doc (a reload lost the run) restarts here.
+    void resumeQueues(paseo).catch((error) => console.error("[docs] resuming queues failed:", error));
     return docsList();
   });
   server.handle(docsCreateRpc, (input, { paseo }) => {

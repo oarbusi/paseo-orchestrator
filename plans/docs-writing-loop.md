@@ -44,7 +44,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
 - **New doc form:** title; type (Tech design / Scope / Free-form); audience; target length (short ≈1–2 pages / medium / long); **Your thinking** (large text); sources (one link or path per line: Google Docs, Jira, PRs, repos, local files); existing Google Doc (optional; its content becomes the draft); Start.
 - **Detail view:**
   1. Header: stage, round, word count, links (Google Doc, local folder, writer session).
-  2. **For you:** Blocker/High items and unsupported claims, each with a quote, **Fix it** (with a one-line instruction) and **Dismiss** (excluded from future rounds).
+  2. **For you:** Blocker/High items and unsupported claims, each with a quote, **Fix it** (with a one-line instruction) and **Dismiss** (excluded from future rounds). **Fix it**, **Ask the writer**, **Publish/Suggest changes**, **Process comments** and **Pull** can be clicked while the doc is busy: they queue and run in order when the current step finishes (Stop clears the queue).
   3. **Perspectives synthesis:** raised by 2+ readers, readers who disagreed, readers who couldn't tell the ask, unused sections.
   4. **Draft:** rendered markdown with a "What changed" diff per round.
   5. **Auto-fix log:** collapsed.

@@ -272,6 +272,14 @@ export interface DocRound {
   fixLog?: string;
 }
 
+/** A queued writer step. `at` identifies it (and, for "revise", its entry in `revisions`). */
+export interface DocJob {
+  at: string;
+  kind: "revise" | "publish" | "comments" | "pull";
+  instruction?: string;
+  findingId?: string;
+}
+
 export interface DocEntry {
   slug: string;
   title: string;
@@ -306,7 +314,9 @@ export interface DocEntry {
   comments?: Array<{ commentId: string; author: string; comment: string; quote: string; action: "suggested" | "not-changed"; explanation: string; at: string }>;
   commentsProcessedAt?: string;
   /** Fix it / Ask the writer requests, newest last. */
-  revisions?: Array<{ at: string; instruction: string; findingId?: string; quote?: string; reply?: string; commit?: string; state: "running" | "done" | "failed" }>;
+  revisions?: Array<{ at: string; instruction: string; findingId?: string; quote?: string; reply?: string; commit?: string; state: "queued" | "running" | "done" | "failed" | "skipped" }>;
+  /** Writer steps clicked while the doc was busy, oldest first; each runs when the one before it finishes. */
+  queue?: DocJob[];
   valeDeclined?: string[];
   words?: number;
   hiddenAt?: string;
