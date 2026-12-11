@@ -1,0 +1,16 @@
+{
+  "jira": { "base": "https://jira.example.com", "projects": ["EXAMPLE"] },
+  "nonEpic": { "boardId": 0, "quickFilterId": 0 },
+  "oncall": {
+    "boardId": 0,
+    "helpQuickFilterId": 0,
+    "teamAssignee": "your-team-assignee",
+    "triageLabel": "ai-triage",
+    "dashboardRepo": "your-org/your-skills-repo"
+  },
+  "componentRepos": { "Your Component": "your-org/your-repo" },
+  "docs": {
+    "templateRepo": "your-org/your-skills-repo",
+    "templateSkills": { "tech-design": "skills/tech-design-writing/SKILL.md", "scope": "skills/scope-writing/SKILL.md" }
+  }
+}

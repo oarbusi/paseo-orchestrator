@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DOC_TEMPLATES, STATE_DIR } from "../config";
 import { run, tryRun } from "../exec";
 
 let root: string | null = null;
@@ -35,7 +36,7 @@ export async function valeConfig(): Promise<string> {
 
 /** A fenced block under a heading of writing-guide.md, e.g. the Self-review prompt. */
 export async function guidePrompt(heading: RegExp): Promise<string> {
-  const text = await readFile(join(await rulesDir(), "writing-guide.md"), "utf8");
+  const text = await readFile(await writingGuidePath(), "utf8");
   const sections = text.split(/^## /m);
   const section = sections.find((s) => heading.test(s.split("\n")[0]));
   const block = section ? /```text\n([\s\S]*?)```/.exec(section) : null;
@@ -43,21 +44,23 @@ export async function guidePrompt(heading: RegExp): Promise<string> {
   return block[1].trim();
 }
 
-const TEMPLATE_SKILLS: Record<string, string> = {
-  "tech-design": "skills/tech-design-writing/SKILL.md",
-  scope: "skills/scope-writing/SKILL.md",
-};
-const TEMPLATE_REPO = "skills-repo";
+/** The team writing guide is an internal doc kept outside the repo (state dir); fall back to a repo copy if someone ships their own. */
+export async function writingGuidePath(): Promise<string> {
+  const inState = join(STATE_DIR, "writing-guide.md");
+  if (existsSync(inState)) return inState;
+  return join(await pluginRoot(), "writing", "rules", "writing-guide.md");
+}
+
 const TEMPLATE_TTL_MS = 60 * 60 * 1000;
 const templateCache = new Map<string, { at: number; text: string }>();
 
-/** The team's template skill for a doc type, read live from skills-repo (cached for an hour). */
+/** The team's template skill for a doc type, read live from the configured skills repo (cached for an hour). */
 export async function templateFor(type: string): Promise<string | null> {
-  const path = TEMPLATE_SKILLS[type];
+  const path = DOC_TEMPLATES.templateSkills[type];
   if (!path) return null;
   const cached = templateCache.get(path);
   if (cached && Date.now() - cached.at < TEMPLATE_TTL_MS) return cached.text;
-  const text = await run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${TEMPLATE_REPO}/contents/${path}`]);
+  const text = await run("gh", ["api", "-H", "Accept: application/vnd.github.raw", `repos/${DOC_TEMPLATES.templateRepo}/contents/${path}`]);
   templateCache.set(path, { at: Date.now(), text });
   return text;
 }

@@ -96,7 +96,7 @@ export async function fetchDashboard(): Promise<Dashboard> {
   return { ...parseDashboard(markdown), fetchedAt: new Date().toISOString(), sha: raw.sha };
 }
 
-/** A file from the skills-repo repo (triage policy, dependency skill), cached for an hour. */
+/** A file from the configured skills repo (triage policy, dependency skill), cached for an hour. */
 const fileCache = new Map<string, { at: number; text: string }>();
 export async function teamFile(path: string): Promise<string> {
   const cached = fileCache.get(path);

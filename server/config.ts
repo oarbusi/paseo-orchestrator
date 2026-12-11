@@ -1,9 +1,64 @@
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const PLUGIN_ID = "paseo-orchestrator";
 /** Metadata key on agents. */
 export const META = "orchestrator";
+
+export const STATE_DIR = join(homedir(), ".paseo", PLUGIN_ID);
+export const STATE_FILE = join(STATE_DIR, "state.json");
+
+/** Team-wide values (Jira base/projects, board and quick-filter IDs, component map, template repo, on-call settings), loaded from `team.json` in the state dir — see `team.example.json`. */
+export interface NonEpicConfig {
+  boardId: number;
+  quickFilterId: number;
+  column: string;
+  inProgressStatus: string;
+}
+export interface OncallConfig {
+  startHour: number;
+  endHour: number;
+  boardId: number;
+  helpQuickFilterId: number;
+  /** Board columns that mean "not picked up yet". */
+  columns: string[];
+  /** Team account tickets may be assigned to while unowned. */
+  teamAssignee: string;
+  triageLabel: string;
+  pollIntervalMs: number;
+  dashboardRepo: string;
+  dashboardPath: string;
+  triagePolicyPath: string;
+  dependencySkillPath: string;
+  /** Team members' GitHub logins and bot logins. */
+  teamConfigPath: string;
+  /** Bot PR buckets that may be approved and merged in one click when CI passes. */
+  safeBuckets: string[];
+}
+export interface DocsConfig {
+  /** Repo holding the team's doc-template skills, read live via `gh api`. */
+  templateRepo: string;
+  /** Doc type → skill file path in that repo. */
+  templateSkills: Record<string, string>;
+}
+
+interface TeamFile {
+  jira?: { base?: string; projects?: string[] };
+  nonEpic?: Partial<NonEpicConfig>;
+  oncall?: Partial<OncallConfig>;
+  componentRepos?: Record<string, string>;
+  docs?: Partial<DocsConfig>;
+}
+
+function loadTeamFile(): TeamFile {
+  try {
+    return JSON.parse(readFileSync(join(STATE_DIR, "team.json"), "utf8")) as TeamFile;
+  } catch {
+    return {};
+  }
+}
+const team = loadTeamFile();
 
 /** Profile names configured in Settings → host → Agents → Agent profiles. */
 
@@ -47,54 +102,51 @@ export function isBotAuthor(login: string, type?: string): boolean {
 
 
 /** Jira (Data Center). The PAT lives in the macOS Keychain under this service name. */
-export const JIRA_BASE = "https://jira.mongodb.org";
+export const JIRA_BASE = team.jira?.base ?? "";
 export const JIRA_KEYCHAIN_SERVICE = "paseo-jira";
 /** Projects the agents' read-only Jira MCP is allowed to see. Enforced server-side. */
-export const JIRA_PROJECTS = ["CLOUDP", "HELP"] as const;
+export const JIRA_PROJECTS: readonly string[] = team.jira?.projects ?? [];
 
 /** Non-epic weeks: board, quick filter and column to pull from (every ticket in the column is triaged). */
-export const NON_EPIC = {
+export const NON_EPIC: NonEpicConfig = {
   boardId: 0,
   quickFilterId: 0,
   column: "Ready for Work",
   inProgressStatus: "In Progress",
+  ...team.nonEpic,
 };
 
 /** Jira component → GitHub repo. Tickets with no mapped component (or several) let the triage agent decide. */
-export const COMPONENT_REPOS: Record<string, string> = {
-  Terraform: "mongodb/terraform-provider-mongodbatlas",
-  "SDKs for Atlas Administrative API": "mongodb/atlas-sdk-go",
-  CloudFormation: "mongodb/mongodbatlas-cloudformation-resources",
-  "CloudFormation-PI": "mongodb/mongodbatlas-cloudformation-resources",
-};
+export const COMPONENT_REPOS: Record<string, string> = { ...team.componentRepos };
 
 /** On-call (HELP rota). */
-export const ONCALL = {
+export const ONCALL: OncallConfig = {
   /** Mon–Fri working hours, local time. */
   startHour: 9,
   endHour: 18,
   boardId: 0,
   helpQuickFilterId: 0,
-  /** Board columns that mean "not picked up yet". */
   columns: ["Needs Triage", "Ready for Work"],
-  /** Team account tickets may be assigned to while unowned. */
-  teamAssignee: "team-assignee",
-  triageLabel: "ai-triage",
+  teamAssignee: "",
+  triageLabel: "",
   pollIntervalMs: 30 * 60 * 1000,
-  dashboardRepo: "skills-repo",
+  dashboardRepo: "",
   dashboardPath: "oncall/generated/dashboard.md",
   triagePolicyPath: "oncall/skills/oncall-triage/references/triage-policy.md",
   dependencySkillPath: "oncall/skills/oncall-dependency-prs/SKILL.md",
-  /** Team members' GitHub logins and bot logins. */
   teamConfigPath: "oncall/config.json",
-  /** Bot PR buckets that may be approved and merged in one click when CI passes. */
   safeBuckets: ["safe", "easy"],
+  ...team.oncall,
+};
+
+/** Doc templates, read live from the team's skills repo (cached for an hour). */
+export const DOC_TEMPLATES: DocsConfig = {
+  templateRepo: "",
+  templateSkills: {},
+  ...team.docs,
 };
 
 
-
-export const STATE_DIR = join(homedir(), ".paseo", PLUGIN_ID);
-export const STATE_FILE = join(STATE_DIR, "state.json");
 
 /** The daemon's PATH may not include Homebrew. */
 export const EXEC_ENV = {

@@ -12,7 +12,7 @@ import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { profileName, settings, writingDir } from "../settings";
 import { loadState, updateState, type DocEntry, type DocFinding, type DocJob, type DocLength, type DocRound, type DocSeverity, type DocType } from "../state";
-import { gitCommit, guidePrompt, rulesDir, slugify, templateFor, wordCount } from "./files";
+import { gitCommit, guidePrompt, rulesDir, slugify, templateFor, wordCount, writingGuidePath } from "./files";
 import { briefMarkdown, commentsPrompt, importPrompt, publishPrompt, pullPrompt, draftPrompt, fixPrompt, gatherPrompt, personasPrompt, perspectivePrompt, revisePrompt, selfReviewPrompt, synthesisPrompt } from "./prompts";
 import { runVale, type ValeAlert } from "./vale";
 
@@ -219,7 +219,7 @@ async function draft(paseo: PaseoApi, doc: DocEntry, runId: string): Promise<voi
   });
   if (template) await writeFile(join(doc.dir, "template.md"), template);
   const writer = await ensureWriter(paseo, doc);
-  const reply = await runTurn(paseo, writer, draftPrompt(doc, { rulesDir: await rulesDir(), hasTemplate: !!template, authorLine: await authorLine() }), {
+  const reply = await runTurn(paseo, writer, draftPrompt(doc, { rulesDir: await rulesDir(), guidePath: await writingGuidePath(), hasTemplate: !!template, authorLine: await authorLine() }), {
     timeoutMs: DRAFT_TIMEOUT_MS,
     who: "The writer",
   });

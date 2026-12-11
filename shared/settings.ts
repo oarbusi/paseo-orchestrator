@@ -52,6 +52,6 @@ export const orchestratorSettings = defineSettings({
       })
       .prefault({}),
     /** Repos never checked out as worktrees (too large); reviews are diff-only, no babysitting. */
-    noWorktreeRepos: z.array(z.string()).default(["your-org/your-repo"]),
+    noWorktreeRepos: z.array(z.string()).default([]),
   }),
 });

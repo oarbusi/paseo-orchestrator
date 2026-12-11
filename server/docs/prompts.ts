@@ -64,13 +64,13 @@ Rules:
 - If the brief lists no sources, reply with a sources.md that says so, and list open facts the author's thinking relies on.`;
 }
 
-export function draftPrompt(doc: DocEntry, ctx: { rulesDir: string; hasTemplate: boolean; authorLine: string }): string {
+export function draftPrompt(doc: DocEntry, ctx: { rulesDir: string; guidePath: string; hasTemplate: boolean; authorLine: string }): string {
   return `Write the first draft of a document in draft.md, in your working directory.
 
 Read these first:
 - brief.md: what to write, for whom, how long, and the author's own thinking. The author's thinking is the substance; your job is to express it, not replace it.
 - sources.md: facts gathered from the sources, with citations. These are the only facts you may use besides the author's thinking.
-- ${ctx.rulesDir}/writing-guide.md: the writing rules this doc is judged against. Follow sections 2 and 3 closely.
+- ${ctx.guidePath}: the writing rules this doc is judged against. Follow sections 2 and 3 closely.
 - ${ctx.rulesDir}/google-style.md: style rules.
 ${ctx.hasTemplate ? "- template.md: the team's skill for this document type. Use its section structure, order and quality bar. Ignore its interactive process (asking the user section by section): write the whole draft now.\n" : ""}
 Requirements:

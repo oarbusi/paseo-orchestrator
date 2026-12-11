@@ -58,9 +58,9 @@ flowchart LR
 ```
 
 - Each doc is a git repo under `~/Documents/writing-docs/<slug>/`: `brief.md`, `sources.md` (facts with citations), `draft.md`, `last-suggested.md` (the draft as last suggested to the Google Doc), `reviews/round-N.json`, `perspectives.md`, `comments.json`. One commit per step, so the detail view can show **What changed** per round.
-- The rules live in this repo under [`writing/`](writing/): the team writing guide (its Self-review and Sub-agent review prompts are read at runtime), a condensed Google developer style guide, and a [Vale](https://vale.sh) config with Google's rules plus an `AITells` style (puffery, "it's not X, it's Y", stacked hedges, exchange metaphors). **Keep the repo private:** the writing guide is an internal doc.
+- The rules live in this repo under [`writing/`](writing/): a condensed Google developer style guide and a [Vale](https://vale.sh) config with Google's rules plus an `AITells` style (puffery, "it's not X, it's Y", stacked hedges, exchange metaphors). The team writing guide is **not in the repo**: put it at `~/.paseo/paseo-orchestrator/writing-guide.md` — its Self-review and Sub-agent review prompt sections are read at runtime.
 - **Fixed automatically:** Vale warnings, Medium craft and AI-tell findings, structure. **Left to you:** Blocker/High findings (cuts, framing, omissions) and every claim without a source. The writer never invents facts; gaps become `[TODO: …]`.
-- Tech design and scope templates are read live from the team's skills in `skills-repo`. Jira sources are fetched by the plugin with your token.
+- Tech design and scope templates are read live from the skills repo configured in `team.json`. Jira sources are fetched by the plugin with your token.
 - **Existing Google Doc:** give one in the New doc form and the writer picks up its current content as `draft.md`, so the loop reviews and improves the doc you already have instead of starting over. An empty doc stays a publish target. **Publish** creates a Google Doc from the markdown (in My Drive, or the folder in settings), or fills an empty existing doc. **Suggest changes** (shown for every linked doc) pushes the local changes back as *suggested edits only* — the writer never uses direct edit mode on a doc that already existed. Once you accept or reject suggestions and edit the doc yourself, your version wins: **Pull from Google Doc** brings it into `draft.md`, Ask the writer pulls it first, and later suggestions only push what changed in `draft.md` since the last suggestion, so they never revert your edits or re-propose what you rejected. **Process comments** reads open comments and makes a *suggested* edit per comment, or explains why not, then pulls the doc text back into `draft.md`. The Google connector can't reply to or resolve comments, so you do that in the doc.
 - The Writer may only edit files in the doc's folder and write to the one Google Doc being handled: a doc that already existed accepts suggestions only, and Google Docs listed as sources are read but never written. The permission hook enforces both. The Researcher and Reviewers only read.
 
@@ -72,7 +72,7 @@ Requirements: Paseo 0.17.4+, macOS (Keychain and notifications), `gh` and `jq` o
 paseo plugin install github:oarbusi/paseo-orchestrator
 ```
 
-The repo is private: ask for access first. Paseo clones it with your own git credentials. Update later with `paseo plugin update paseo-orchestrator`.
+The plugin reads your own git credentials when Paseo clones it. Update later with `paseo plugin update paseo-orchestrator`.
 
 ### Setup
 
@@ -114,15 +114,15 @@ The repo is private: ask for access first. Paseo clones it with your own git cre
 | Author name for docs | your Jira display name | Used in the authorship line. |
 | Clones directory | `~/Documents/repositories` | Scanned for existing clones; repos added to Paseo are cloned here. |
 | Scratch directory | plugin data dir | Where agents without a checkout run. |
-| Repos without worktrees | `your-org/your-repo` | Too large for worktrees: diff-only reviews, no babysitting. |
+| Repos without worktrees | empty | Repos too large for worktrees: diff-only reviews, no babysitting. |
 
-Team-wide values (board, quick filters, component → repo map, on-call hours, timings) live in [`server/config.ts`](server/config.ts).
+Team-wide values (Jira base and projects, board, quick filters, component → repo map, skills repo, on-call team account and label, timings) are read from `~/.paseo/paseo-orchestrator/team.json` — copy [`team.example.json`](team.example.json) there and fill in your values.
 
 ## Safety rules
 
 - Agents that review, triage or analyze are **read-only**: plan prompts are refused and only read-only `git` / `gh` commands are allowed (any `gh api` call that sends fields is blocked).
 - Nothing posts to Jira or GitHub without a click, except:
-  - the `ai-triage` label after an on-call triage (same as the team workflow);
+  - the configured triage label after an on-call triage (same as the team workflow);
   - babysitting replies on **your own** PRs (`Fixed in <sha>: <how>`, replies on bot threads; anything else waits for you as a draft), and resolving threads **started by bots** (a guard script refuses people's threads);
   - removing **your own** instruction comments once handled (a guard script refuses when anyone else replied, when it @mentions people, or when it is a pending review comment).
 - **Dismiss on GitHub** re-checks that the alert is still open and is the same advisory/rule before dismissing, and uses the comment you reviewed.

@@ -8,7 +8,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
 
 ## Agreed decisions
 
-- **Doc types:** written docs only (no slides). Templates are Tech design and Scope, read live from `skills-repo` `skills/tech-design-writing` and `skills/scope-writing` (via `gh api`, cached for 1h like the on-call policy). Free-form uses the structure given in the brief.
+- **Doc types:** written docs only (no slides). Templates are Tech design and Scope, read live from the skills repo configured in `team.json` (via `gh api`, cached for 1h like the on-call policy). Free-form uses the structure given in the brief.
 - **Per-doc folder:** `~/Documents/writing-docs/<slug>/`, a git repo with one commit per round. Files:
   - `brief.md`
   - `sources.md`: facts, each with a source link
@@ -17,7 +17,7 @@ Draft written docs (tech designs, scopes, free-form) with agents, auto-review th
   - `reviews/round-N.json`
   - `perspectives.md`
   - `comments.json`
-- **Rules:** live in the plugin repo under `writing/rules/`, so they survive a laptop change. The internal team writing guide is kept outside the repo.
+- **Rules:** the style guide and Vale config live in the plugin repo under `writing/rules/`, so they survive a laptop change; the internal team writing guide is kept outside the repo (state dir).
   - `writing-guide.md`: the user's "Writing Guide: AI-Assisted and Otherwise": its principles, the **Self-review prompt** (rules 1–6, Blocker/High/Medium/Low) and the **Sub-Agent Review prompt** (4–6 perspectives plus synthesis).
   - `google-style.md`: a distillation of Flutter's `write-technical-docs` skill (CC BY 4.0, based on developers.google.com/style), with attribution.
   - Vale:
