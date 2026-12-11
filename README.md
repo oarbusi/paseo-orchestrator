@@ -94,7 +94,8 @@ The plugin reads your own git credentials when Paseo clones it. Update later wit
    ```
 
 4. **Docs page**: `brew install vale` (the Google style ships with the plugin). Google Docs/Drive come from your claude.ai connectors, which the Writer uses for publishing and comments.
-5. **Plugin settings** (Settings → Plugins → Paseo Orchestrator → cog): turn features on or off, map your profile names, set where your clones live.
+5. **Team config**: copy [`team.example.json`](team.example.json) to `~/.paseo/paseo-orchestrator/team.json` and fill in your values: Jira base URL and projects, board and quick-filter IDs, component → repo map, the skills repo holding doc templates, and the on-call team account and triage label. The internal team writing guide goes next to it as `writing-guide.md`.
+6. **Plugin settings** (Settings → Plugins → Paseo Orchestrator → cog): turn features on or off, map your profile names, set where your clones live.
 
 ## Settings
 
