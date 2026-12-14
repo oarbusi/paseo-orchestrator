@@ -6,7 +6,9 @@
     "helpQuickFilterId": 0,
     "teamAssignee": "your-team-assignee",
     "triageLabel": "ai-triage",
-    "dashboardRepo": "your-org/your-skills-repo"
+    "dashboardRepo": "your-org/your-skills-repo",
+    "cloudpDProject": "CLOUDP",
+    "cloudpDIssueType": "Task"
   },
   "componentRepos": { "Your Component": "your-org/your-repo" },
   "docs": {

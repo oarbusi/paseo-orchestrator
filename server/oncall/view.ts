@@ -18,8 +18,12 @@ function jobView(job: OncallJob | undefined) {
     review: job.review ?? null,
     posted: job.posted ?? null,
     fix: job.fix ?? null,
+    repro: job.repro ?? null,
+    infoAsked: job.infoAsked ?? null,
+    cloudpD: job.cloudpD ?? null,
     merged: job.merged ?? null,
     verdict: job.verdict ?? null,
+    prVerdict: job.prVerdict ?? null,
     dismissed: job.dismissed ?? null,
   };
 }

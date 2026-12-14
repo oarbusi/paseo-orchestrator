@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { feature, profileName, worktreesAllowed } from "../settings";
 import type { PaseoApi } from "@getpaseo/client";
-import { META, ONCALL } from "../config";
+import { META, JIRA_BASE, ONCALL } from "../config";
 import { runTurnJson } from "../agent-turn";
 import { guidePrompt } from "../docs/files";
 import { runValeText, type ValeAlert } from "../docs/vale";
@@ -13,6 +13,7 @@ import {
   addLabel,
   boardTickets,
   columnStatusIds,
+  createTicket,
   getTicket,
   myself,
   quickFilterJql,
@@ -23,7 +24,7 @@ import { ticketWorktree } from "../nonepic";
 import { notify } from "../notify";
 import { agentConfigFromProfile, findProfile } from "../profiles";
 import { addRepoToPaseo } from "../projects";
-import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallReview, type OncallReviewFinding, type OncallTriage, type SecurityVerdict } from "../state";
+import { loadState, updateState, type OncallJob, type OncallJobKind, type OncallReview, type OncallReviewFinding, type OncallTriage, type PrVerdict, type SecurityVerdict } from "../state";
 import { extractJsonObject } from "../json";
 import { fetchDashboard, teamFile, type Dashboard, type DashboardSection } from "./dashboard";
 import {
@@ -57,8 +58,8 @@ async function launchJob(
 ): Promise<void> {
   const profile = await findProfile(paseo, profileName("researcher"));
   if (!profile) throw new Error(`No agent profile named "${profileName("researcher")}".`);
-  // All on-call agents live in one pinned "On-call" workspace (background, archived when they finish),
-  // so a session the user unarchives is easy to find there.
+  // All on-call agents live in one pinned "On-call" workspace (background, left open when they
+  // finish so "Open agent" on the page can focus them; stale ones are pruned on sync).
   const workspaceId = await homeWorkspace(paseo, "oncall");
   const agent = await paseo.workspaces.ref(workspaceId).agents.create({
     config: agentConfigFromProfile(profile),
@@ -108,6 +109,14 @@ function parseTriage(text: string): OncallTriage {
         ? { destination: reply.destination === "github" ? "github" : "jira", target: str(reply.target), body: reply.body }
         : null,
     nextActions: list(raw.nextActions),
+    recommendation: (["reply", "ask-info", "repro", "fix", "none"].includes(raw.recommendation as string)
+      ? raw.recommendation
+      : "none") as OncallTriage["recommendation"],
+    recommendationReason: str(raw.recommendationReason),
+    repro:
+      raw.repro && typeof raw.repro === "object" && typeof (raw.repro as { prompt?: unknown }).prompt === "string" && (raw.repro as { prompt: string }).prompt.trim()
+        ? { prompt: (raw.repro as { prompt: string }).prompt.trim().slice(0, 12000) }
+        : null,
     fixable: raw.fixable === true,
     repo: typeof raw.repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(raw.repo) ? raw.repo : null,
   };
@@ -313,6 +322,17 @@ export function parseSecurityVerdict(text: string): SecurityVerdict {
   };
 }
 
+/** What a bot-PR analysis says to do, parsed from its trailing JSON verdict. */
+export function parsePrVerdict(text: string): PrVerdict {
+  const raw = extractJsonObject(text, "recommendation");
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  if (!["merge", "fix", "wait"].includes(raw.recommendation as string)) throw new Error("no recommendation verdict");
+  return {
+    recommendation: raw.recommendation as PrVerdict["recommendation"],
+    rationale: str(raw.rationale).slice(0, 500),
+  };
+}
+
 /** Turn hook: an on-call job agent finished. */
 export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string, text: string | null, ok: boolean): Promise<void> {
   const job = (await loadState()).oncall.jobs[jobId];
@@ -334,6 +354,13 @@ export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string,
       patch.verdict = parseSecurityVerdict(text);
     } catch {
       patch.verdict = undefined;
+    }
+  } else if (job.kind === "botpr-analysis") {
+    // Optional structured verdict; older answers fall back to the trailing RECOMMENDATION line.
+    try {
+      patch.prVerdict = parsePrVerdict(text);
+    } catch {
+      patch.prVerdict = undefined;
     }
   }
 
@@ -364,7 +391,8 @@ export async function onJobDone(paseo: PaseoApi, agentId: string, jobId: string,
     const j = s.oncall.jobs[jobId];
     if (j) Object.assign(j, patch, { reviewing: false, stage: undefined, review });
   });
-  await paseo.agents.ref(agentId).archive().catch(() => undefined);
+  // The agent stays open in the pinned "On-call" workspace so the page's "Open agent" button can
+  // focus it; pruneOncallAgents archives stale ones later.
 
   if (patch.state === "done" && job.kind === "help-triage") {
     // Team convention: triaged tickets get the triage label. Re-read `updated` afterwards so our own
@@ -687,6 +715,22 @@ async function issueHandledReason(row: Record<string, { text: string; url: strin
 
 let syncing = false;
 
+/** Finished on-call job agents older than this are archived so the pinned workspace does not grow forever. */
+const JOB_AGENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Archives the job agents of finished, week-old on-call jobs (fix and repro agents keep their own lifecycle). */
+export async function pruneOncallAgents(paseo: PaseoApi): Promise<void> {
+  const { oncall } = await loadState();
+  const now = Date.now();
+  await Promise.all(
+    Object.values(oncall.jobs).map(async (job) => {
+      if (job.state === "running" || !job.agentId || job.repro?.state === "running") return;
+      if (now - new Date(job.startedAt).getTime() < JOB_AGENT_TTL_MS) return;
+      await paseo.agents.ref(job.agentId).archive().catch(() => undefined);
+    }),
+  );
+}
+
 /** Refreshes the HELP queue and the dashboard; launches automatic jobs only while on call. */
 export async function syncOncall(paseo: PaseoApi, options: { force?: boolean } = {}): Promise<{ ok: boolean; message: string }> {
   if (syncing) return { ok: false, message: "A refresh is already running." };
@@ -711,6 +755,7 @@ export async function syncOncall(paseo: PaseoApi, options: { force?: boolean } =
   } finally {
     syncing = false;
   }
+  void pruneOncallAgents(paseo).catch((e) => console.error("[oncall] prune:", e));
   return errors.length ? { ok: false, message: errors.join(" · ") } : { ok: true, message: active ? "Refreshed; automatic triage is running for new items." : "Refreshed (not on call, so nothing was triaged automatically)." };
 }
 
@@ -872,6 +917,17 @@ export async function postReply(jobId: string, body: string): Promise<{ ok: bool
   return { ok: true, message: writingWarnings ? `Reply posted. Vale still flags ${writingWarnings} writing item${writingWarnings === 1 ? "" : "s"}.` : "Reply posted." };
 }
 
+/** Branch key for a triage job's worktree: the HELP key, or for a GitHub issue its linked CLOUDP (else HELP) key. */
+function ticketBranchKey(job: OncallJob): string | null {
+  if (job.kind === "help-triage") return job.target;
+  if (job.kind === "issue-triage") {
+    const row = (section("Triage queue")?.tables[0]?.rows ?? []).find((r) => r["GitHub issue"]?.url === job.target);
+    const keys = (row?.Tickets?.links ?? []).map((l) => l.text);
+    return keys.find((k) => k.startsWith("CLOUDP-")) ?? keys[0] ?? null;
+  }
+  return null;
+}
+
 /** Implementer in a worktree on the ticket's branch (Jira key), from the triage. */
 export async function startFix(paseo: PaseoApi, jobId: string): Promise<{ ok: boolean; message: string; agentId?: string }> {
   const job = (await loadState()).oncall.jobs[jobId];
@@ -880,13 +936,7 @@ export async function startFix(paseo: PaseoApi, jobId: string): Promise<{ ok: bo
   if (job.fix) return { ok: false, message: "A fix is already in progress.", agentId: job.fix.agentId };
   if (!triage.repo) return { ok: false, message: "Triage could not tell which repo the fix belongs in." };
   if (!worktreesAllowed(triage.repo)) return { ok: false, message: `${triage.repo} is excluded from worktrees.` };
-  // Branch is always a Jira key: the HELP key, or for a GitHub issue its linked CLOUDP (else HELP) key.
-  let branch: string | null = job.kind === "help-triage" ? job.target : null;
-  if (job.kind === "issue-triage") {
-    const row = (section("Triage queue")?.tables[0]?.rows ?? []).find((r) => r["GitHub issue"]?.url === job.target);
-    const keys = (row?.Tickets?.links ?? []).map((l) => l.text);
-    branch = keys.find((k) => k.startsWith("CLOUDP-")) ?? keys[0] ?? null;
-  }
+  const branch = ticketBranchKey(job);
   if (!branch) return { ok: false, message: "No Jira key is linked to this issue; create or link a ticket first." };
   const implementer = await findProfile(paseo, profileName("implementer"));
   if (!implementer) return { ok: false, message: `No agent profile named "${profileName("implementer")}".` };
@@ -918,6 +968,103 @@ Follow the repository's conventions and run the focused tests. When the automate
   });
   await logActivity(`Started a fix for ${job.target} on branch ${branch}`);
   return { ok: true, message: `Implementer started on branch ${branch}.`, agentId: agent.id };
+}
+
+/** Repro agent from the triage's repro brief: runs the reproduction, never touches Jira or GitHub. */
+export async function startRepro(paseo: PaseoApi, jobId: string): Promise<{ ok: boolean; message: string; agentId?: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  const triage = job?.triage;
+  if (!job || !triage) return { ok: false, message: "Triage this item first." };
+  if (job.repro) return { ok: false, message: job.repro.state === "failed" ? "The repro agent failed; re-triage to get a fresh brief." : "A repro agent already exists.", agentId: job.repro.agentId };
+  if (!triage.repro?.prompt) return { ok: false, message: "The triage did not produce a repro brief." };
+  const implementer = await findProfile(paseo, profileName("implementer"));
+  if (!implementer) return { ok: false, message: `No agent profile named "${profileName("implementer")}".` };
+
+  const brief = triage.repro.prompt;
+  const scratch = `./repro-${job.target.replace(/[^A-Za-z0-9-]+/g, "-")}`;
+  const shared = `You are a reproduction agent for the on-call engineer. Reproduce the issue described below; do not fix it. Never comment, label, assign, transition, open PRs, push or message anyone. Keep every file you create under ${scratch}/ and leave command output in files there.
+
+Ticket: ${job.target}
+Summary: ${triage.summary}
+
+Reproduction brief (self-contained; follow it exactly):
+${brief}
+
+Triage analysis for context:
+${triage.analysis.slice(0, 12000)}
+
+When done, report: whether you reproduced the issue (yes / no / partially), the exact steps that reproduce it, what you observed, and where you left the artifacts.`;
+  const config = agentConfigFromProfile(implementer);
+  const metadata = { [META]: { role: "oncall-repro", job: jobId } };
+  const labels = { role: "oncall" };
+  let agent: { id: string };
+  let branch: string | null = null;
+  if (triage.repo && worktreesAllowed(triage.repo)) {
+    branch = `repro/${ticketBranchKey(job) ?? "oncall"}`;
+    const root = await addRepoToPaseo(paseo, triage.repo);
+    const { workspace } = await ticketWorktree(paseo, root, branch, `${branch}: repro`);
+    agent = await workspace.agents.create({ config, title: `${branch}: repro`.slice(0, 60), prompt: `${shared}\n\nYou are in a fresh worktree of ${triage.repo} off the default branch; treat it as scratch space (still: no pushes, no PRs).`, labels, metadata, background: true });
+  } else {
+    const workspaceId = await homeWorkspace(paseo, "oncall");
+    agent = await paseo.workspaces.ref(workspaceId).agents.create({ config, title: `Repro ${job.target}`.slice(0, 60), prompt: shared, labels, metadata, background: true });
+  }
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.repro = { agentId: agent.id, branch, at: new Date().toISOString(), state: "running" };
+  });
+  await logActivity(`Started a repro agent for ${job.target}${branch ? ` on branch ${branch}` : ""}`);
+  return { ok: true, message: "Repro agent started.", agentId: agent.id };
+}
+
+/** Posts a short info request on the ticket (separate from the drafted reply). */
+export async function askForInfo(jobId: string, body: string): Promise<{ ok: boolean; message: string }> {
+  const job = (await loadState()).oncall.jobs[jobId];
+  if (!job?.triage) return { ok: false, message: "Triage this item first." };
+  if (!body.trim()) return { ok: false, message: "The info request is empty." };
+  let url: string;
+  if (job.kind === "help-triage") {
+    url = await addComment(job.target, body);
+  } else if (job.kind === "issue-triage" && /github\.com\/[^/]+\/[^/]+\/issues\/\d+/.test(job.target)) {
+    url = (await runWithStdin("gh", ["issue", "comment", job.target, "--body-file", "-"], body)).trim() || job.target;
+  } else {
+    return { ok: false, message: "This item has no ticket to ask on." };
+  }
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.infoAsked = { at: new Date().toISOString(), url };
+  });
+  await logActivity(`Asked for missing information on ${job.target}`);
+  return { ok: true, message: "Info request posted." };
+}
+
+/** Creates the internal CLOUDP tracking ticket for a triaged HELP ticket, prefilled from the triage. */
+export async function linkCloudpD(jobId: string): Promise<{ ok: boolean; message: string }> {
+  const state = await loadState();
+  const job = state.oncall.jobs[jobId];
+  if (!job || job.kind !== "help-triage" || !job.triage) return { ok: false, message: "Triage the HELP ticket first." };
+  if (job.cloudpD) return { ok: true, message: `${job.cloudpD.key} already tracks this ticket.` };
+  const item = state.oncall.help.items[job.target];
+  const created = await createTicket({
+    project: ONCALL.cloudpDProject,
+    type: ONCALL.cloudpDIssueType,
+    summary: `${job.target}: ${item?.summary ?? job.title}`.slice(0, 250),
+    description: [
+      `Internal tracking ticket for ${job.target} (${new URL(`/browse/${job.target}`, JIRA_BASE).toString()}), created from the on-call triage.`,
+      "",
+      `Triage summary: ${job.triage.summary}`,
+      "",
+      "Analysis:",
+      job.triage.analysis.slice(0, 20000),
+      "",
+      `Recommended next steps:\n${job.triage.nextActions.map((a) => `- ${a}`).join("\n") || "(none)"}`,
+    ].join("\n"),
+  });
+  await updateState((s) => {
+    const j = s.oncall.jobs[jobId];
+    if (j) j.cloudpD = { key: created.key, url: created.url, at: new Date().toISOString() };
+  });
+  await logActivity(`Linked ${job.target} to tracking ticket ${created.key}`);
+  return { ok: true, message: `Created ${created.key} to track ${job.target}.` };
 }
 
 /** Analysis text without its trailing JSON verdict block. */

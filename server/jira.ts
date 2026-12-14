@@ -190,6 +190,22 @@ export async function addLabel(key: string, label: string): Promise<void> {
   await jira(`/rest/api/2/issue/${encodeURIComponent(key)}`, { method: "PUT", body: { update: { labels: [{ add: label }] } } });
 }
 
+/** Creates a ticket (used for the internal CLOUDP tracking item of a triaged HELP ticket). */
+export async function createTicket(input: { project: string; type: string; summary: string; description: string }): Promise<{ key: string; url: string }> {
+  const created = await jira<{ key: string }>("/rest/api/2/issue", {
+    method: "POST",
+    body: {
+      fields: {
+        project: { key: input.project },
+        issuetype: { name: input.type },
+        summary: input.summary,
+        description: input.description,
+      },
+    },
+  });
+  return { key: created.key, url: new URL(`/browse/${created.key}`, JIRA_BASE).toString() };
+}
+
 /** GitHub issue/PR URLs linked from the ticket (remote links), for triage context. */
 export async function remoteLinks(key: string): Promise<string[]> {
   const links = await jira<Array<{ object?: { url?: string } }>>(`/rest/api/2/issue/${encodeURIComponent(key)}/remotelink`).catch(() => []);

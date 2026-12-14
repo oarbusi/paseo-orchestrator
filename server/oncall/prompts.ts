@@ -12,12 +12,21 @@ const TRIAGE_JSON = `End with only a JSON object in a \`\`\`json code block:
   "confidence": "low" | "medium" | "high",
   "product": "Terraform | CloudFormation | CDK | SDK | Vault | Modules | Other",
   "requiredInfo": [{ "item": "Terraform version", "status": "provided" | "partial" | "missing" }],
+  "recommendation": "reply" | "ask-info" | "repro" | "fix" | "none",
+  "recommendationReason": "one sentence: why this is the first action",
+  "repro": { "prompt": "self-contained brief another agent can execute without this conversation: environment and exact versions, resource configuration, step-by-step commands, what to observe, and where to record results" } or null,
   "analysis": "Markdown: evidence, root cause hypothesis, relevant code or docs, and what is still unknown.",
   "reply": { "destination": "jira" | "github", "target": "<HELP/CLOUDP key or GitHub issue URL>", "body": "Draft reply in the on-call engineer's voice." } or null,
   "nextActions": ["short next steps for the on-call engineer"],
   "fixable": true | false,
   "repo": "owner/name or null (where a code fix would go)"
-}`;
+}
+
+How to choose "recommendation" (the single action the on-call engineer should take first):
+- "repro" when the evidence already supports running a reproduction (for example the reporter gave reproduction steps or a debug log): fill in "repro". A reproduction that settles the open question beats asking for more information.
+- "ask-info" only when something essential is genuinely missing. Never put an item marked "provided" in requiredInfo into the reply as a question.
+- "reply" when the drafted answer can be posted as is; "fix" when a code fix is the clear next step; "none" when nothing is needed.
+- Write "repro.prompt" for an agent that sees none of this conversation: it must contain every version, identifier, configuration block and step needed, and say what to record (command output, logs) and where.`;
 
 export function ticketText(t: JiraTicket, links: string[]): string {
   const description = t.description.length > 10000 ? `${t.description.slice(0, 10000)}\n[…truncated]` : t.description;
@@ -88,7 +97,12 @@ ${skill.slice(0, 12000)}
 
 Read the diff and checks (\`gh pr view ${input.url}\`, \`gh pr diff ${input.url}\`, \`gh pr checks ${input.url}\`, \`gh run view <id> --log-failed\`). If CI fails, identify the failing job and the offending bump, and say whether it is the change or infrastructure noise. For review/extra-care bumps, summarize relevant upstream changelog entries.
 
-Reply in Markdown, ending with a line exactly "RECOMMENDATION: MERGE", "RECOMMENDATION: FIX" or "RECOMMENDATION: WAIT", followed by one sentence explaining it.`;
+Reply in Markdown, then end with only a JSON object in a \`\`\`json code block:
+{
+  "recommendation": "merge" | "fix" | "wait",
+  "rationale": "one sentence the on-call engineer can act on"
+}
+Use "merge" when it is safe to approve and merge now; "fix" when something needs changing first (say what); "wait" when it should not merge yet (upstream regression, release timing, failing for reasons that resolve themselves).`;
 }
 
 export function testInvestigationPrompt(input: { runUrl: string; date: string; summary: string }): string {
@@ -166,6 +180,8 @@ ${input.selfReview}
 Ticket-specific checks, on top of the self-review:
 - The reply answers the reporter's question in the first two sentences. If the ticket is a question, the answer comes first, not after context.
 - Every factual claim is supported by the ticket, a linked item, code you verified, or documented behavior. Flag anything unsupported or contradicted. Never accept an invented version, date, ETA, root cause or customer detail.
+- The reply must not ask for anything the reporter already supplied: if a requiredInfo item is marked "provided" (or the answer is elsewhere in the ticket), a reply that requests it again is a blocker.
+- When the ticket already contains reproduction steps, logs or versions, flag a reply whose main ask is more information; the next step should build on what was provided (for example a reproduction), not re-request it.
 - Do not promise a fix or timeline the evidence does not support.
 - The reply is internal Jira and may be relayed to the customer. Keep it to what the team can stand behind.
 - The analysis is for the on-call engineer: evidence, root cause hypothesis, and unknowns. Flag gaps that make the reply unsafe to send.
@@ -199,7 +215,7 @@ ${items
   .join("\n")}
 
 Rules:
-- Edit only \`analysis\` and, if present, \`reply.body\`. Keep \`summary\`, \`waitingOn\`, \`confidence\`, \`requiredInfo\`, \`nextActions\`, \`fixable\` and \`repo\` as they are.
+- Edit only \`analysis\` and, if present, \`reply.body\`. Keep \`summary\`, \`waitingOn\`, \`confidence\`, \`requiredInfo\`, \`recommendation\`, \`recommendationReason\`, \`repro\`, \`nextActions\`, \`fixable\` and \`repo\` as they are.
 - Keep every fact, link, version, date and code path unchanged unless an item asks you to correct it.
 - Never add a claim, number, version, ETA or cause the evidence does not support.
 - If an item is wrong (for example Vale flags a code identifier or a product name), leave the text and note it in fixLog.

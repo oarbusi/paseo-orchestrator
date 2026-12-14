@@ -15,12 +15,12 @@ import { registerNonEpicHooks } from "./server/nonepic-hooks";
 import { registerOncallHooks } from "./server/oncall/hooks";
 import { oncallView } from "./server/oncall/view";
 import {
-  addCover, approveAndMerge, approveAndMergeAllSafe, draftWeeklySummary, oncallTick, pickTicket, postReply,
-  removeCover, runJob, setWeek, startFix, syncOncall, toggleDuty, unpickTicket, startSecurityFix, dismissSecurityAlert,
+  addCover, approveAndMerge, approveAndMergeAllSafe, askForInfo, draftWeeklySummary, linkCloudpD, oncallTick, pickTicket, postReply,
+  removeCover, runJob, setWeek, startFix, startRepro, syncOncall, toggleDuty, unpickTicket, startSecurityFix, dismissSecurityAlert,
 } from "./server/oncall/core";
 import {
-  oncallCoverRpc, oncallDutyRpc, oncallMergeAllRpc, oncallMergeRpc, oncallPickRpc, oncallPostReplyRpc, oncallRunJobRpc,
-  oncallStartFixRpc, oncallSyncRpc, oncallSecurityFixRpc, oncallDismissAlertRpc, oncallUncoverRpc, oncallUnpickRpc, oncallViewRpc, oncallWeekRpc, oncallWeeklyRpc,
+  oncallAskInfoRpc, oncallCoverRpc, oncallDutyRpc, oncallLinkCloudpRpc, oncallMergeAllRpc, oncallMergeRpc, oncallPickRpc, oncallPostReplyRpc, oncallRunJobRpc,
+  oncallStartFixRpc, oncallStartReproRpc, oncallSyncRpc, oncallSecurityFixRpc, oncallDismissAlertRpc, oncallUncoverRpc, oncallUnpickRpc, oncallViewRpc, oncallWeekRpc, oncallWeeklyRpc,
 } from "./shared/contracts";
 import { adoptPr, babysitCandidates } from "./server/babysit";
 import { backfillPaseoWorktrees, registerWorktreeSkills } from "./server/worktree-skills";
@@ -105,6 +105,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(oncallRunJobRpc, (input, { paseo }) => runJob(paseo, input));
   server.handle(oncallPostReplyRpc, ({ jobId, body }) => postReply(jobId, body));
   server.handle(oncallStartFixRpc, ({ jobId }, { paseo }) => startFix(paseo, jobId));
+  server.handle(oncallStartReproRpc, ({ jobId }, { paseo }) => startRepro(paseo, jobId));
+  server.handle(oncallAskInfoRpc, ({ jobId, body }) => askForInfo(jobId, body));
+  server.handle(oncallLinkCloudpRpc, ({ jobId }) => linkCloudpD(jobId));
   server.handle(oncallSecurityFixRpc, ({ jobId, mode }, { paseo }) => {
     setPaseo(paseo);
     return startSecurityFix(paseo, jobId, mode);

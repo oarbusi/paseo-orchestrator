@@ -35,6 +35,9 @@ export interface OncallConfig {
   teamConfigPath: string;
   /** Bot PR buckets that may be approved and merged in one click when CI passes. */
   safeBuckets: string[];
+  /** Project and issue type for internal tracking tickets created from HELP triages. */
+  cloudpDProject: string;
+  cloudpDIssueType: string;
 }
 export interface DocsConfig {
   /** Repo holding the team's doc-template skills, read live via `gh api`. */
@@ -136,6 +139,8 @@ export const ONCALL: OncallConfig = {
   dependencySkillPath: "oncall/skills/oncall-dependency-prs/SKILL.md",
   teamConfigPath: "oncall/config.json",
   safeBuckets: ["safe", "easy"],
+  cloudpDProject: "CLOUDP",
+  cloudpDIssueType: "Task",
   ...team.oncall,
 };
 

@@ -14,6 +14,9 @@ import {
   oncallPostReplyRpc,
   oncallRunJobRpc,
   oncallStartFixRpc,
+  oncallStartReproRpc,
+  oncallAskInfoRpc,
+  oncallLinkCloudpRpc,
   oncallSecurityFixRpc,
   oncallDismissAlertRpc,
   oncallSyncRpc,
@@ -124,6 +127,9 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     runJob: useRpc(oncallRunJobRpc),
     post: useRpc(oncallPostReplyRpc),
     fix: useRpc(oncallStartFixRpc),
+    repro: useRpc(oncallStartReproRpc),
+    askInfo: useRpc(oncallAskInfoRpc),
+    linkCloudpD: useRpc(oncallLinkCloudpRpc),
     securityFix: useRpc(oncallSecurityFixRpc),
     dismissAlert: useRpc(oncallDismissAlertRpc),
     merge: useRpc(oncallMergeRpc),
@@ -222,7 +228,43 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
 
   function renderAgentButton(job: OncallJobView) {
     const id = job?.fix?.agentId ?? job?.agentId;
-    return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id })} /> : null;
+    return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id, focusHost: navigation.supportsFocusHost || undefined })} /> : null;
+  }
+
+  function renderReproButton(job: OncallJobView) {
+    const id = job?.repro?.agentId;
+    return id && navigation ? <Button theme={theme} label="Open repro agent" onPress={() => navigation.openAgent({ agentId: id, focusHost: navigation.supportsFocusHost || undefined })} /> : null;
+  }
+
+  /** Triage recommendation, shown first on the card: the one action to take. */
+  function renderRecommendation(t: NonNullable<NonNullable<OncallJobView>["triage"]>) {
+    if (t.recommendation === "none" && !t.recommendationReason) return null;
+    const colors: Record<string, string> = {
+      reply: theme.colors.statusSuccess,
+      "ask-info": theme.colors.statusWarning,
+      repro: theme.colors.statusWarning,
+      fix: theme.colors.statusWarning,
+      none: theme.colors.foregroundMuted,
+    };
+    const labels: Record<string, string> = {
+      reply: "Suggested first: post the reply",
+      "ask-info": "Suggested first: ask the reporter for info",
+      repro: "Suggested first: run a repro",
+      fix: "Suggested first: fix in code",
+      none: "No action suggested",
+    };
+    return (
+      <Text style={{ color: colors[t.recommendation] ?? theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+        {labels[t.recommendation] ?? t.recommendation}
+        {t.recommendationReason ? ` — ${t.recommendationReason}` : ""}
+      </Text>
+    );
+  }
+
+  /** One-click info request built from the triage's missing items (editable via the draft box is not needed here). */
+  function infoRequestDraft(t: NonNullable<NonNullable<OncallJobView>["triage"]>): string {
+    const missing = t.requiredInfo.filter((r) => r.status !== "provided");
+    return `Hello, to reproduce and debug this further could you please share:\n${missing.map((m) => `- ${m.item}${m.status === "partial" ? " (more detail on what you have)" : ""}`).join("\n")}\n\nThank you!`;
   }
 
   function renderAnalysis(id: string, job: OncallJobView) {
@@ -283,6 +325,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     const draft = drafts[id] ?? t.reply?.body ?? "";
     return (
       <View style={{ gap: 8 }}>
+        {renderRecommendation(t)}
         <Text style={body}>{t.summary}</Text>
         <Text style={muted}>
           {t.product} · waiting on {t.waitingOn} · {t.confidence} confidence{t.repo ? ` · ${t.repo}` : ""}
@@ -306,6 +349,31 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
             />
           </View>
         ) : null}
+        {job.repro ? (
+          <Text style={muted}>
+            {job.repro.state === "running"
+              ? "Repro agent running…"
+              : job.repro.state === "failed"
+                ? `Repro failed: ${job.repro.error ?? "the agent did not finish"}.`
+                : `Repro: ${job.repro.result?.slice(0, 300) || "finished (open the agent for details)"}`}
+          </Text>
+        ) : null}
+        {job.infoAsked ? <Text style={muted}>Info requested from the reporter {timeAgo(job.infoAsked.at)}.</Text> : null}
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+          {t.repro && !job.repro ? (
+            <Button theme={theme} label={busy === `repro:${id}` ? "Starting…" : "Start repro"} onPress={() => void act(`repro:${id}`, () => calls.repro({ jobId: id }), true)} />
+          ) : null}
+          {missing.length && !job.infoAsked && !job.posted ? (
+            <Button theme={theme} label={busy === `ask:${id}` ? "Posting…" : "Ask for missing info"} onPress={() => void act(`ask:${id}`, () => calls.askInfo({ jobId: id, body: infoRequestDraft(t) }))} />
+          ) : null}
+          {destination === "jira" ? (
+            job.cloudpD ? (
+              <Button theme={theme} label={job.cloudpD.key} onPress={() => void openExternalUrl(job.cloudpD!.url)} />
+            ) : (
+              <Button theme={theme} label={busy === `cloudpd:${id}` ? "Creating…" : "Create CLOUDP tracker"} onPress={() => void act(`cloudpd:${id}`, () => calls.linkCloudpD({ jobId: id }))} />
+            )
+          ) : null}
+        </View>
         {renderReview(job)}
         {job.posted ? <Text style={muted}>Replied {timeAgo(job.posted.at)}</Text> : null}
         {renderAnalysis(id, job)}
@@ -423,6 +491,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               {t.job?.triage?.fixable && !t.job.fix ? (
                 <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
               ) : null}
+              {renderReproButton(t.job)}
               {renderAgentButton(t.job)}
               <Button theme={theme} label="Jira" onPress={() => void openExternalUrl(t.url)} />
               {t.job?.state !== "running" ? (
@@ -471,6 +540,7 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
               {!handled && i.job?.triage?.fixable && !i.job.fix ? (
                 <Button theme={theme} label="Start fix" onPress={() => void act(`fix:${id}`, () => calls.fix({ jobId: id }), true)} />
               ) : null}
+              {renderReproButton(i.job)}
               {renderAgentButton(i.job)}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(i.url)} />
               {i.job?.state !== "running" ? (
@@ -510,7 +580,13 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
             : p.safe
               ? { label: "Safe", color: theme.colors.statusSuccess }
               : jobChip(p.job, theme, p.bucket || "unknown");
-        const recommendation = /RECOMMENDATION:\s*(MERGE|FIX|WAIT)/i.exec(p.job?.text ?? "")?.[1];
+        // Structured verdict; older analyses fall back to the trailing RECOMMENDATION line.
+        const recLine = /RECOMMENDATION:\s*(MERGE|FIX|WAIT)/i.exec(p.job?.text ?? "")?.[1]?.toLowerCase();
+        const rec = p.job?.prVerdict?.recommendation ?? (["merge", "fix", "wait"].includes(recLine ?? "") ? (recLine as "merge" | "fix" | "wait") : undefined);
+        const rationale = p.job?.prVerdict?.rationale;
+        // Merge button follows the agent's recommendation; without an analysis, fall back to the dashboard's "safe" bucket.
+        const canMerge = !p.job?.merged && (rec ? rec === "merge" : p.safe);
+        const recColor = rec === "merge" ? theme.colors.statusSuccess : rec === "fix" ? theme.colors.statusWarning : theme.colors.foregroundMuted;
         return (
           <Card key={p.url} theme={theme} compact={layout.compact} accent={p.job?.merged ? "#8957e5" : p.safe ? theme.colors.statusSuccess : undefined}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
@@ -521,14 +597,19 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
                 <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>{p.title}</Text>
                 {p.notes ? <Text style={muted}>{p.notes}</Text> : null}
                 {p.reviewLabel ? <Text style={{ ...body, color: p.needsOthers ? theme.colors.statusWarning : theme.colors.foreground }}>{p.reviewLabel}</Text> : null}
-                {recommendation ? <Text style={body}>Agent recommends: {recommendation.toLowerCase()}</Text> : null}
               </View>
               <Chip label={chip.label} color={chip.color} theme={theme} />
             </View>
+            {rec ? (
+              <Text style={{ color: recColor, fontSize: 13, fontWeight: "600" }}>
+                Agent recommends: {rec}
+                {rationale ? ` — ${rationale}` : ""}
+              </Text>
+            ) : null}
             {renderAnalysis(id, p.job)}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {p.safe && !p.job?.merged ? (
-                <Button theme={theme} primary label={busy === `merge:${id}` ? "Merging…" : "Approve & merge"} onPress={() => void act(`merge:${id}`, () => calls.merge({ url: p.url }))} />
+              {canMerge ? (
+                <Button theme={theme} primary={p.safe} label={busy === `merge:${id}` ? "Merging…" : "Approve & merge"} onPress={() => void act(`merge:${id}`, () => calls.merge({ url: p.url }))} />
               ) : null}
               {!p.job?.merged && p.job?.state !== "running" && p.bucket !== "cluster-first" ? (
                 <Button theme={theme} label={p.job ? "Re-analyze" : "Analyze"} onPress={() => void act(`an:${id}`, () => calls.runJob({ kind: "botpr-analysis", target: p.url }))} />

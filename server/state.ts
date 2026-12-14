@@ -133,6 +133,8 @@ export interface OncallHelpItem {
   active: boolean;
 }
 
+export type OncallRecommendation = "reply" | "ask-info" | "repro" | "fix" | "none";
+
 export interface OncallTriage {
   summary: string;
   waitingOn: "team" | "reporter" | "unclear";
@@ -142,6 +144,11 @@ export interface OncallTriage {
   analysis: string;
   reply: { destination: "jira" | "github"; target: string; body: string } | null;
   nextActions: string[];
+  /** The one action the on-call engineer should take first. */
+  recommendation: OncallRecommendation;
+  recommendationReason: string;
+  /** A self-contained brief a separate repro agent can execute, when a reproduction would settle the question. */
+  repro: { prompt: string } | null;
   fixable: boolean;
   repo: string | null;
 }
@@ -196,6 +203,13 @@ export interface SecurityVerdict {
   urgency: "now" | "this-week" | "can-wait";
 }
 
+/** What a bot-PR analysis says to do, parsed from its JSON verdict. */
+export interface PrVerdict {
+  /** merge = safe to approve and merge; fix = something needs changing first; wait = hold (upstream, release timing…). */
+  recommendation: "merge" | "fix" | "wait";
+  rationale: string;
+}
+
 export interface OncallJob {
   id: string;
   kind: OncallJobKind;
@@ -218,8 +232,15 @@ export interface OncallJob {
   error?: string;
   posted?: { url: string; at: string };
   fix?: { agentId: string; branch: string; at: string };
+  /** A repro agent spawned from the triage, linked back to this job. */
+  repro?: { agentId: string; branch: string | null; at: string; state: "running" | "done" | "failed"; result?: string; error?: string };
+  /** A short info request was posted on the ticket (separate from the drafted reply). */
+  infoAsked?: { at: string; url: string };
+  /** The internal CLOUDP tracking ticket created from this triage. */
+  cloudpD?: { key: string; url: string; at: string };
   merged?: { at: string; message: string };
   verdict?: SecurityVerdict;
+  prVerdict?: PrVerdict;
   dismissed?: { at: string; url: string };
 }
 

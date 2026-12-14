@@ -222,6 +222,11 @@ const oncallJob = z
         analysis: z.string(),
         reply: z.object({ destination: z.enum(["jira", "github"]), target: z.string(), body: z.string() }).nullable(),
         nextActions: z.array(z.string()),
+        /** The single action the on-call engineer should take first. */
+        recommendation: z.enum(["reply", "ask-info", "repro", "fix", "none"]),
+        recommendationReason: z.string(),
+        /** Self-contained brief for a repro agent, when a reproduction would settle the question. */
+        repro: z.object({ prompt: z.string() }).nullable(),
         fixable: z.boolean(),
         repo: z.string().nullable(),
       })
@@ -280,6 +285,21 @@ const oncallJob = z
       .optional(),
     posted: z.object({ url: z.string(), at: z.string() }).nullable(),
     fix: z.object({ agentId: z.string(), branch: z.string(), at: z.string() }).nullable(),
+    /** Repro agent spawned from the triage, linked back to this job. */
+    repro: z
+      .object({
+        agentId: z.string(),
+        branch: z.string().nullable(),
+        at: z.string(),
+        state: z.enum(["running", "done", "failed"]),
+        result: z.string().optional(),
+        error: z.string().optional(),
+      })
+      .nullable(),
+    /** A short info request was posted on the ticket. */
+    infoAsked: z.object({ at: z.string(), url: z.string() }).nullable(),
+    /** Internal CLOUDP tracking ticket created from this triage. */
+    cloudpD: z.object({ key: z.string(), url: z.string(), at: z.string() }).nullable(),
     merged: z.object({ at: z.string(), message: z.string() }).nullable(),
     verdict: z
       .object({
@@ -297,6 +317,8 @@ const oncallJob = z
       })
       .nullable(),
     dismissed: z.object({ at: z.string(), url: z.string() }).nullable(),
+    /** Structured bot-PR verdict; older jobs fall back to the RECOMMENDATION line in the analysis text. */
+    prVerdict: z.object({ recommendation: z.enum(["merge", "fix", "wait"]), rationale: z.string() }).nullable(),
   })
   .nullable();
 export type OncallJobView = z.infer<typeof oncallJob>;
@@ -396,6 +418,12 @@ export const oncallRunJobRpc = defineRpc({
 });
 export const oncallPostReplyRpc = defineRpc({ name: "orchestrator.oncall.post-reply", input: z.object({ jobId: z.string(), body: z.string() }), output: okMessage });
 export const oncallStartFixRpc = defineRpc({ name: "orchestrator.oncall.start-fix", input: z.object({ jobId: z.string() }), output: okMessage });
+/** Spawns the repro agent the triage's brief describes, linked back to the job. */
+export const oncallStartReproRpc = defineRpc({ name: "orchestrator.oncall.start-repro", input: z.object({ jobId: z.string() }), output: okMessage });
+/** Posts a short info request on the ticket (composed client-side from the missing requiredInfo). */
+export const oncallAskInfoRpc = defineRpc({ name: "orchestrator.oncall.ask-info", input: z.object({ jobId: z.string(), body: z.string() }), output: okMessage });
+/** Creates the internal CLOUDP tracking ticket for a triaged HELP ticket. */
+export const oncallLinkCloudpRpc = defineRpc({ name: "orchestrator.oncall.link-cloudpd", input: z.object({ jobId: z.string() }), output: okMessage });
 export const oncallSecurityFixRpc = defineRpc({
   name: "orchestrator.oncall.security-fix",
   input: z.object({ jobId: z.string(), mode: z.enum(["implement", "plan"]) }),
