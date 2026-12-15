@@ -47,11 +47,17 @@ export function useAgentPanes(workspaceId: string, ownTabId: string | undefined)
         const state = layout.get();
         const own = ownTabId ? state.tabs.find((t) => t.id === ownTabId) : undefined;
         const ownPane = own ? state.panes.find((p) => p.id === own.paneId) : undefined;
-        layout.open(
+        const canSplit = !!ownPane && ownPane.kind === "main";
+        const chat = layout.open(
           { panelId: AGENT_PANEL_ID, params: { agentId } },
           // Split beside this page when it sits in a main pane; on phones there is one pane only.
-          ownPane && ownPane.kind === "main" ? { placement: { type: "split", paneId: ownPane.id, side: "right", size: 0.5 } } : undefined,
+          canSplit ? { placement: { type: "split", paneId: ownPane!.id, side: "right", size: 0.5 } } : undefined,
         );
+        // An already-open chat comes back revealed in its own pane — often the main pane this page
+        // is also a tab of. Move this page into its own pane so the two stay side-by-side.
+        if (canSplit && ownTabId && chat.paneId && chat.paneId === own?.paneId) {
+          layout.move(ownTabId, { type: "split", paneId: chat.paneId, side: "left", size: 0.5 });
+        }
       } catch (error) {
         console.warn("[paseo-orchestrator] could not open agent pane:", (error as Error).message);
       }
