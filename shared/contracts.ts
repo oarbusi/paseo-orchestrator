@@ -149,11 +149,22 @@ export const ticketSchema = z.object({
     /** Triage recommends Plan first. */
     planFirst: z.boolean(),
     planFirstReason: z.string().nullable(),
+    /** Non-coding tickets: an agent can execute this end to end. Null on triages from before the field existed. */
+    agentRunnable: z.boolean().nullable(),
+    agentRunnableReason: z.string().nullable(),
     /** Jira ticket was updated after this triage was done: worth considering a re-triage. */
     updatedSinceTriage: z.boolean(),
   }),
   started: z
-    .object({ at: z.string(), mode: z.enum(["implement", "plan"]), agentId: z.string(), jira: z.string() })
+    .object({
+      at: z.string(),
+      mode: z.enum(["implement", "plan", "run"]),
+      agentId: z.string(),
+      jira: z.string(),
+      /** Set once the runner's final report was posted to the Jira ticket. */
+      reportPostedAt: z.string().nullable(),
+      reportUrl: z.string().nullable(),
+    })
     .nullable(),
   /** Current Jira status for started tickets; done = closed/resolved. */
   jira: z.object({ status: z.string(), done: z.boolean() }).nullable(),
@@ -190,10 +201,10 @@ const actionResult = z.object({ started: z.boolean(), message: z.string(), agent
 
 export const nonEpicTriageRpc = defineRpc({ name: "orchestrator.nonepic.triage", input: z.object({}), output: actionResult });
 export const nonEpicRetriageRpc = defineRpc({ name: "orchestrator.nonepic.retriage", input: z.object({ key: z.string() }), output: actionResult });
-/** mode: "implement" (Implementer directly) or "plan" (strong model plans, you confirm, it implements; always reviewed). Default: triage's recommendation. */
+/** mode: "implement" (Implementer directly), "plan" (strong model plans, you confirm, it implements; always reviewed) or "run" (non-coding, agent executes the runbook and reports). Default: triage's recommendation. */
 export const nonEpicStartRpc = defineRpc({
   name: "orchestrator.nonepic.start",
-  input: z.object({ key: z.string(), mode: z.enum(["implement", "plan"]).optional() }),
+  input: z.object({ key: z.string(), mode: z.enum(["implement", "plan", "run"]).optional() }),
   output: actionResult,
 });
 export const nonEpicHideRpc = defineRpc({

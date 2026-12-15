@@ -6,11 +6,11 @@ import { COMPONENT_REPOS, META, NON_EPIC } from "./config";
 import { tryRun } from "./exec";
 import { rollupCi } from "./github";
 import { extractJsonObject } from "./json";
-import { assignToMe, getTicket, topColumnTickets, transitionTo, type JiraTicket } from "./jira";
+import { addComment, assignToMe, getTicket, topColumnTickets, transitionTo, type JiraTicket } from "./jira";
 import { notify } from "./notify";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import { addRepoToPaseo, findLocalClone, localRepoRoot } from "./projects";
-import { implementTicketPrompt, planFirstTicketPrompt, triagePrompt } from "./prompts";
+import { implementTicketPrompt, planFirstTicketPrompt, runTicketPrompt, triagePrompt } from "./prompts";
 import { loadState, updateState, type Effort, type TicketEntry, type TicketTriage } from "./state";
 
 function mappedRepo(components: string[]): string | null {
@@ -242,6 +242,8 @@ export function parseTriage(text: string): Partial<TicketTriage> {
     approach: list(raw.approach),
     files: list(raw.files),
     questions: list(raw.questions),
+    agentRunnable: effort === "non-coding" ? raw.agentRunnable === true : undefined,
+    agentRunnableReason: typeof raw.agentRunnableReason === "string" ? raw.agentRunnableReason : undefined,
     planFirst: raw.planFirst === true || effort === "needs-detail",
     planFirstReason: typeof raw.planFirstReason === "string" ? raw.planFirstReason : effort === "needs-detail" ? "requirements need detail" : "",
   };
@@ -272,17 +274,85 @@ export function recommendedMode(triage: TicketTriage): "implement" | "plan" {
   return triage.effort === "needs-detail" || triage.planFirst ? "plan" : "implement";
 }
 
+/** Called from the turn hook when a runner agent finishes: posts its final report to the ticket (first completion only). */
+export async function onRunnerDone(paseo: PaseoApi, agentId: string, key: string, text: string | null, ok: boolean): Promise<void> {
+  const entry = (await loadState()).nonEpic.tickets[key];
+  if (!entry?.started || entry.started.agentId !== agentId || entry.started.reportPostedAt) return;
+  if (!ok || !text) {
+    await notify(`${key} run failed`, "The runner did not finish cleanly. Open the agent to see where it stopped.", `runner:${key}`);
+    return;
+  }
+  try {
+    const url = await addComment(key, text);
+    await updateState((s) => {
+      const t = s.nonEpic.tickets[key];
+      if (t?.started && t.started.agentId === agentId) {
+        t.started.reportPostedAt = new Date().toISOString();
+        t.started.reportUrl = url;
+      }
+    });
+    await notify(`${key} run finished`, "Results posted on the ticket. Review and share in the Slack channel the ticket names.", `runner:${key}`);
+  } catch (error) {
+    console.error(`[nonepic] post runner report ${key}:`, error);
+    await notify(`${key} run finished`, `Could not post the report to Jira: ${(error as Error).message}`, `runner:${key}`);
+  }
+}
+
+/**
+ * Non-coding, agent-runnable ticket: no worktree and no PR. The implementer profile executes the
+ * runbook in the orchestrator home workspace; its final report is posted to the ticket when it ends.
+ */
+async function startRun(paseo: PaseoApi, key: string, entry: TicketEntry): Promise<{ started: boolean; message: string; agentId?: string }> {
+  const reason = entry.triage.agentRunnableReason;
+  if (entry.triage.agentRunnable !== true) {
+    return { started: false, message: `Triage marked this non-coding work that needs a human${reason ? `: ${reason}` : "."} Re-triage if that has changed.` };
+  }
+  const profile = await findProfile(paseo, profileName("implementer"));
+  if (!profile) return { started: false, message: `No agent profile named "${profileName("implementer")}".` };
+
+  const ticket = await getTicket(key);
+  await assignToMe(key);
+  const moved = await transitionTo(key, NON_EPIC.inProgressStatus);
+  const jiraNote = moved ? `assigned to you and moved to ${NON_EPIC.inProgressStatus}` : `assigned to you (no "${NON_EPIC.inProgressStatus}" transition available)`;
+
+  const workspaceId = await homeWorkspace(paseo, "orchestrator");
+  const agent = await paseo.workspaces.ref(workspaceId).agents.create({
+    config: agentConfigFromProfile(profile),
+    title: `${key} (run): ${ticket.summary}`.slice(0, 60),
+    prompt: runTicketPrompt({ ticket, triage: entry.triage }),
+    labels: { role: "runner", ticket: key },
+    metadata: { [META]: { role: "runner", ticket: key } },
+    background: true,
+  });
+
+  await updateState((s) => {
+    const t = s.nonEpic.tickets[key];
+    if (t) t.started = { at: new Date().toISOString(), mode: "run", agentId: agent.id, workspaceId, jira: jiraNote };
+  });
+  return {
+    started: true,
+    message: `${key} ${jiraNote}; runner started — no PR expected, its report is posted to the ticket when it finishes.`,
+    agentId: agent.id,
+  };
+}
+
 /**
  * Assigns the ticket, moves it to In Progress, and starts an agent in a worktree on the Jira-key branch:
  * "implement" = the Implementer works directly; "plan" = the strong Planner profile plans, waits for the
  * user's OK, then implements in the same session and is always reviewed before the draft PR.
+ * Non-coding tickets that triage judged agent-runnable always "run" instead (no repo, no PR).
  */
-export async function startTicket(paseo: PaseoApi, key: string, requestedMode?: "implement" | "plan"): Promise<{ started: boolean; message: string; agentId?: string }> {
+export async function startTicket(paseo: PaseoApi, key: string, requestedMode?: "implement" | "plan" | "run"): Promise<{ started: boolean; message: string; agentId?: string }> {
   const entry: TicketEntry | undefined = (await loadState()).nonEpic.tickets[key];
   if (!entry) return { started: false, message: "Unknown ticket." };
   if (entry.started) return { started: false, message: "Already started.", agentId: entry.started.agentId };
   if (entry.triage.state !== "done") return { started: false, message: "Triage has not finished for this ticket." };
-  if (entry.triage.effort === "non-coding") return { started: false, message: "Triage marked this as non-coding work." };
+  if (entry.triage.effort === "non-coding" || requestedMode === "run") {
+    if (requestedMode === "implement" || requestedMode === "plan") {
+      return { started: false, message: `${key} is triaged non-coding; it can only run (no PR).` };
+    }
+    return startRun(paseo, key, entry);
+  }
   const repo = entry.triage.repo ?? entry.mappedRepo;
   if (!repo) return { started: false, message: "Triage could not tell which repo this belongs to. Re-triage or start it manually." };
   if (!worktreesAllowed(repo)) return { started: false, message: `${repo} is excluded from worktrees.` };
@@ -437,10 +507,21 @@ export async function nonEpicView() {
         error: t.triage.error ?? null,
         planFirst: recommendedMode(t.triage) === "plan",
         planFirstReason: t.triage.planFirstReason || null,
+        agentRunnable: t.triage.effort === "non-coding" ? (t.triage.agentRunnable ?? null) : null,
+        agentRunnableReason: t.triage.agentRunnableReason || null,
         updatedSinceTriage: t.triage.state === "done" && !!t.triage.basedOn && t.updated !== t.triage.basedOn,
       },
-      started: t.started ? { at: t.started.at, mode: t.started.mode, agentId: t.started.agentId, jira: t.started.jira } : null,
-      pr: t.started ? await ticketPr(t.started.repo, t.key) : null,
+      started: t.started
+        ? {
+            at: t.started.at,
+            mode: t.started.mode,
+            agentId: t.started.agentId,
+            jira: t.started.jira,
+            reportPostedAt: t.started.reportPostedAt ?? null,
+            reportUrl: t.started.reportUrl ?? null,
+          }
+        : null,
+      pr: t.started?.repo ? await ticketPr(t.started.repo, t.key) : null,
       jira: t.started ? await ticketJiraStatus(t.key).then((j) => (j ? { status: j.status, done: j.done } : null)) : null,
     }))),
   };

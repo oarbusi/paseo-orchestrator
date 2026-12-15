@@ -44,7 +44,7 @@ function effortChip(t: Ticket, theme: PluginTheme): { label: string; color: stri
   if (t.jira?.done) return { label: "Ticket closed", color: theme.colors.foregroundMuted };
   const fromPr = prChip(t, theme);
   if (fromPr) return fromPr;
-  if (t.started) return { label: t.started.mode === "plan" ? "Planning" : "Started", color: theme.colors.accent };
+  if (t.started) return { label: t.started.mode === "plan" ? "Planning" : t.started.mode === "run" ? "Running" : "Started", color: theme.colors.accent };
   switch (t.triage.state) {
     case "pending":
     case "running":
@@ -65,7 +65,9 @@ function effortChip(t: Ticket, theme: PluginTheme): { label: string; color: stri
 }
 
 function startable(t: Ticket): boolean {
-  return !t.started && t.triage.state === "done" && t.triage.effort !== "non-coding" && !!t.repo;
+  if (t.started || t.triage.state !== "done") return false;
+  if (t.triage.effort === "non-coding") return t.triage.agentRunnable === true;
+  return !!t.repo;
 }
 
 export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) {
@@ -99,7 +101,7 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
     }
   }
 
-  async function startMany(keys: string[], mode?: "implement" | "plan") {
+  async function startMany(keys: string[], mode?: "implement" | "plan" | "run") {
     for (const key of keys) {
       await act(`start:${key}`, () => startCall({ key, mode }));
     }
@@ -204,6 +206,15 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
                 Triage suggests Plan first{t.triage.planFirstReason ? `: ${t.triage.planFirstReason}` : ""}.
               </Text>
             ) : null}
+            {t.triage.effort === "non-coding" && !t.started ? (
+              <Text style={body}>
+                {t.triage.agentRunnable === true
+                  ? "Non-coding: an agent can run this and post the results to the ticket."
+                  : t.triage.agentRunnable === false
+                    ? `Non-coding, needs a human${t.triage.agentRunnableReason ? `: ${t.triage.agentRunnableReason}` : ""}.`
+                    : "Non-coding (triaged before agent-runnability checks; re-triage to see if an agent can run it)."}
+              </Text>
+            ) : null}
             {t.triage.approach.length > 0 && !t.started ? (
               <View style={{ gap: 2 }}>
                 {t.triage.approach.map((step, i) => (
@@ -225,13 +236,16 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             ) : null}
             {t.triage.error ? <Text style={{ color: theme.colors.statusDanger, fontSize: 13 }}>{t.triage.error}</Text> : null}
             {t.started ? <Text style={muted}>Jira: {t.started.jira} · started {timeAgo(t.started.at)}</Text> : null}
+            {t.started?.mode === "run" && t.started.reportPostedAt ? (
+              <Text style={{ ...body, fontWeight: "600" }}>Report posted on the ticket {timeAgo(t.started.reportPostedAt)}. Share it in the Slack channel when you're ready · close the ticket in Jira.</Text>
+            ) : null}
             {t.pr ? (
               <Text style={t.pr.state === "MERGED" ? { ...body, color: MERGED_PURPLE, fontWeight: "600" } : body}>
                 PR #{t.pr.number}: {t.pr.label}
                 {t.pr.state === "MERGED" && !t.jira?.done ? " · close the ticket in Jira when you're ready" : ""}
                 {t.pr.state === "OPEN" && !t.pr.isDraft && t.pr.reviewDecision === "APPROVED" && !t.pr.readyToMerge ? " (approved)" : ""}
               </Text>
-            ) : t.started ? (
+            ) : t.started && t.started.mode !== "run" ? (
               <Text style={muted}>No PR yet (looks for branch {t.key}).</Text>
             ) : null}
             {t.jira?.done ? (
@@ -244,7 +258,21 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
               {t.started && navigation ? (
                 <Button theme={theme} primary label="Open agent" onPress={() => navigation.openAgent({ agentId: t.started!.agentId })} />
               ) : null}
-              {startable(t) ? (
+              {startable(t) && t.triage.effort === "non-coding" ? (
+                <>
+                  <Button
+                    theme={theme}
+                    primary
+                    label={busy === `start:${t.key}` ? "Starting…" : "Run"}
+                    onPress={() => void startMany([t.key], "run")}
+                  />
+                  <Button
+                    theme={theme}
+                    label={isSelected ? "Unselect" : "Select"}
+                    onPress={() => setSelected((s) => (isSelected ? s.filter((k) => k !== t.key) : [...s, t.key]))}
+                  />
+                </>
+              ) : startable(t) ? (
                 <>
                   <Button
                     theme={theme}

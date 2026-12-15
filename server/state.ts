@@ -85,6 +85,13 @@ export interface TicketTriage {
   /** Triage recommends "Plan first" (strong model, plan confirmed by the user, always reviewed). */
   planFirst?: boolean;
   planFirstReason?: string;
+  /**
+   * Non-coding tickets only: whether an agent can execute this end to end (a runbook of commands,
+   * research, and a posted report) versus work that needs a human (decisions, access, coordination).
+   * Undefined on triages from before the field existed — treated as "needs a human".
+   */
+  agentRunnable?: boolean;
+  agentRunnableReason?: string;
   error?: string;
   /** Ticket `updated` timestamp the triage was based on; a newer ticket `updated` flags it "updated since triage" (never re-triaged automatically). */
   basedOn?: string;
@@ -103,7 +110,8 @@ export interface TicketEntry {
   /** Repo from the component map, or null when the triage agent decides. */
   mappedRepo: string | null;
   triage: TicketTriage;
-  started?: { at: string; mode: "implement" | "plan"; agentId: string; workspaceId: string; repo: string; jira: string };
+  /** `repo` is unset for "run" tickets: they execute in the orchestrator home workspace, not a worktree. */
+  started?: { at: string; mode: "implement" | "plan" | "run"; agentId: string; workspaceId: string; repo?: string; jira: string; reportPostedAt?: string; reportUrl?: string };
   hiddenAt?: string;
 }
 

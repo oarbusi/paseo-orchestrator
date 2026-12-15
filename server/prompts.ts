@@ -246,7 +246,9 @@ Read the code the ticket touches to judge the work realistically. Classify the e
 - "quick": clear scope, small change, likely done in under half a day including tests.
 - "medium": clear scope but more work (several files, new tests, or a migration).
 - "needs-detail": requirements or decisions are unclear; list the questions that block a start.
-- "non-coding": not a code change in a repository (admin, process, infrastructure, coordination).
+- "non-coding": not a code change in a repository (verification run, research, report, admin, process, coordination).
+
+For "non-coding" tickets, also judge whether an agent can execute it end to end (it can run commands in a terminal on the user's machine, browse, use read-only Jira access, and its report is posted back to the ticket). Set "agentRunnable" to false, with a one-phrase "agentRunnableReason", when it needs a decision or sign-off only a person can give, access or credentials the agent cannot get (admin consoles, VPN, paid accounts), or human coordination (meetings, chasing people). Agent-executable examples: reproducing a bug, verifying a release behavior, benchmarking, drafting a document from research.
 
 Reply with only a JSON object in a \`\`\`json code block:
 {
@@ -257,6 +259,8 @@ Reply with only a JSON object in a \`\`\`json code block:
   "approach": ["2-4 short steps"],
   "files": ["main files likely touched"],
   "questions": ["open questions; empty if none"],
+  "agentRunnable": true | false,
+  "agentRunnableReason": "for non-coding, non-runnable tickets: one short phrase on what needs a human; else empty",
   "planFirst": true | false,
   "planFirstReason": "if planFirst: one short phrase on why, e.g. 'touches the state upgrader'; else empty"
 }
@@ -315,6 +319,34 @@ Phase 1, plan (this turn). Do not edit any files yet.
 4. End your turn and wait for the user to confirm or adjust the plan.
 
 Phase 2, implement (after the user confirms). Follow the agreed plan; if you find it is wrong, stop and say so instead of improvising. Follow the repository's conventions and run the focused tests. An automated reviewer checks your diff after each turn; when it passes, open the PR as a draft, follow the PR template, and include "Jira: ${input.ticket.key}" and a short summary of the agreed plan in the description.`;
+}
+
+/** Non-coding, agent-runnable ticket: execute the runbook and report; the plugin posts the report to Jira. */
+export function runTicketPrompt(input: {
+  ticket: Parameters<typeof ticketBlock>[0];
+  triage: { summary?: string; approach?: string[]; questions?: string[] };
+}): string {
+  const notes = [
+    input.triage.summary ? `Summary: ${input.triage.summary}` : "",
+    input.triage.approach?.length ? `Approach:\n${input.triage.approach.map((a) => `- ${a}`).join("\n")}` : "",
+    input.triage.questions?.length ? `Open questions (use judgment, note assumptions in the report):\n${input.triage.questions.map((q) => `- ${q}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return `Execute this non-coding Jira ticket: a run/verification task, not a code change. Work from a throwaway temp folder (mktemp -d); never modify a repository or open a PR.
+
+${ticketBlock(input.ticket)}
+
+Triage notes:
+${notes || "(none)"}
+
+Rules:
+- Follow the ticket's steps as written; they are the source of truth.
+- Record concrete evidence: exact versions, commands you ran, and observed values.
+- Only create throwaway or fake credentials as the ticket describes; never touch production state.
+- If a step needs elevated permissions (sudo) or something you don't have, do the rest and say so in the report — the user can approve permission prompts if you wait for them where possible.
+
+When the steps are done, end with a final message that is the report to post on the Jira ticket, written in Jira wiki markup: the verdict up front (confirmed / not confirmed / inconclusive), then the evidence (versions, negotiated values, control result) and the exact commands. No secrets in the report. The orchestrator posts that final message to the ticket automatically; a human will share it in the team Slack channel mentioned by the ticket.`;
 }
 
 export function batchedWakeMessage(input: {
