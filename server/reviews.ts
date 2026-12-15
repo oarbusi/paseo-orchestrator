@@ -209,9 +209,20 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
   const unseen = items.filter((i) => !i.seen && i.prState === "OPEN" && !i.isDraft).length;
   const mapping: Record<string, string> = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
   const compared = items.filter((i) => i.suggestedAction && i.myAction);
+  // Monthly buckets: pruned entries live in calibration.monthly; live ones fold in by review month.
+  const monthly = new Map<string, { compared: number; agreed: number }>(Object.entries(state.calibration.monthly ?? {}));
+  for (const item of compared) {
+    const m = monthly.get(item.at.slice(0, 7)) ?? { compared: 0, agreed: 0 };
+    m.compared += 1;
+    if (mapping[item.suggestedAction!] === item.myAction) m.agreed += 1;
+    monthly.set(item.at.slice(0, 7), m);
+  }
   const agreement = {
     compared: compared.length + state.calibration.compared,
     agreed: compared.filter((i) => mapping[i.suggestedAction!] === i.myAction).length + state.calibration.agreed,
+    monthly: [...monthly.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, c]) => ({ month, compared: c.compared, agreed: c.agreed })),
   };
   const babysat = (await listBabysat()).map((b) => ({
     agentId: b.agentId,

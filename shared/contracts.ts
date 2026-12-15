@@ -70,7 +70,12 @@ export const listReviewsRpc = defineRpc({
   output: z.object({
     items: z.array(reviewItemSchema),
     unseen: z.number(),
-    agreement: z.object({ compared: z.number(), agreed: z.number() }),
+    agreement: z.object({
+      compared: z.number(),
+      agreed: z.number(),
+      /** Agreement per review month ("YYYY-MM"), ascending, so the client can show a trend. */
+      monthly: z.array(z.object({ month: z.string(), compared: z.number(), agreed: z.number() })),
+    }),
     /** Days after which merged/closed reviews leave the All tab. */
     allTabClosedDays: z.number(),
     babysat: z.array(babysatItemSchema),

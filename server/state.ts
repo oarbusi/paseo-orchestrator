@@ -360,8 +360,8 @@ export interface PollerState {
   reviewed: Record<string, ReviewedEntry>;
   /** Keyed by implementer agent id. */
   babysat: Record<string, BabysatEntry>;
-  /** Reviewer-vs-you agreement for entries already pruned. */
-  calibration: { compared: number; agreed: number };
+  /** Reviewer-vs-you agreement for entries already pruned; monthly buckets keep the trend. */
+  calibration: { compared: number; agreed: number; monthly?: Record<string, { compared: number; agreed: number }> };
   nonEpic: NonEpicState;
   oncall: OncallState;
   /** Docs page, keyed by slug. */
@@ -437,6 +437,11 @@ export async function pruneClosed(days: number): Promise<number> {
       if (agreed !== null) {
         state.calibration.compared += 1;
         if (agreed) state.calibration.agreed += 1;
+        // Bucket by the review's month so the visible trend survives pruning.
+        const monthly = (state.calibration.monthly ??= {});
+        const month = (monthly[entry.at.slice(0, 7)] ??= { compared: 0, agreed: 0 });
+        month.compared += 1;
+        if (agreed) month.agreed += 1;
       }
       delete state.reviewed[key];
       pruned += 1;

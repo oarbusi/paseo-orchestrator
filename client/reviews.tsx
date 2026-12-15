@@ -143,6 +143,36 @@ function shortSummary(summary: string): string {
   return text.length > 200 ? `${text.slice(0, 197)}…` : text;
 }
 
+type Agreement = { compared: number; agreed: number; monthly: Array<{ month: string; compared: number; agreed: number }> };
+
+/** How often the reviewer's suggestion matched your own submitted verdict, all time and month over month. */
+function AgreementCard({ agreement, theme }: { agreement: Agreement; theme: PluginTheme }) {
+  const pct = (c: { agreed: number; compared: number }) => (c.compared ? Math.round((c.agreed / c.compared) * 100) : null);
+  const overall = pct(agreement);
+  const color =
+    overall === null ? theme.colors.foregroundMuted : overall >= 80 ? theme.colors.statusSuccess : overall >= 60 ? theme.colors.statusWarning : theme.colors.statusDanger;
+  const months = agreement.monthly.filter((m) => m.compared > 0);
+  const cur = months.at(-1);
+  const prev = months.at(-2);
+  const curPct = cur ? pct(cur) : null;
+  const prevPct = prev ? pct(prev) : null;
+  const trend = curPct === null || prevPct === null ? null : curPct > prevPct ? "▲" : curPct < prevPct ? "▼" : "→";
+  const label = (month: string) => new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: "short" });
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 12, padding: 12, gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {overall !== null ? <Chip label={`${overall}%`} color={color} theme={theme} /> : null}
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>Reviewer agrees with your verdicts</Text>
+      </View>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+        {agreement.agreed} of {agreement.compared} PRs where you both submitted a review
+        {cur && curPct !== null ? ` · ${label(cur.month)} ${curPct}% (${cur.agreed}/${cur.compared})` : ""}
+        {prev && prevPct !== null && trend ? ` ${trend} ${label(prev.month)} ${prevPct}% (${prev.agreed}/${prev.compared})` : ""}
+      </Text>
+    </View>
+  );
+}
+
 export function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; color: string } {
   if (item.state !== "OPEN") return { label: item.state.toLowerCase(), color: theme.colors.foregroundMuted };
   if (item.ciLimitReached) return { label: "CI limit: needs you", color: theme.colors.statusDanger };
@@ -270,11 +300,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
         </View>
       </View>
 
-      {data && data.agreement.compared > 0 ? (
-        <Text style={muted}>
-          Reviewer agreed with your own verdict on {data.agreement.agreed} of {data.agreement.compared} PRs you reviewed.
-        </Text>
-      ) : null}
+      {data && data.agreement.compared > 0 ? <AgreementCard agreement={data.agreement} theme={theme} /> : null}
 
       {isLoading ? <Text style={muted}>Loading reviews…</Text> : null}
       {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
