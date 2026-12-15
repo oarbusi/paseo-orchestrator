@@ -138,7 +138,8 @@ function findingChips(item: ReviewItem, theme: PluginTheme): Array<{ label: stri
 
 /** First sentence of the review summary, so a wall of text can't bury the next PR. */
 function shortSummary(summary: string): string {
-  const sentence = summary.match(/^.*?[.!?:](?:\s|$)/s)?.[0] ?? summary;
+  // A cut shorter than 8 chars ("**1." from a bolded numbered label) is a fragment, not a sentence.
+  const sentence = summary.match(/^.{8,}?[.!?:](?:\s|$)/s)?.[0] ?? summary;
   const text = sentence.trim() || summary;
   return text.length > 200 ? `${text.slice(0, 197)}…` : text;
 }

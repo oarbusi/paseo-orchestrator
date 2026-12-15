@@ -82,16 +82,18 @@ function parseFindings(text: string): ReviewedEntry["findings"] | undefined {
   return { blocker, major, minor, question };
 }
 
+/** Strips summary labels like "Summary:", "1. Summary.", "**1. Summary.**" from a line's front. */
+const SUMMARY_LABEL_RE = /^[\*#\s]*(?:\d+[.)]\s*)?(?:\*+)?summary\b[.:]*(?:\*+)?\s*/i;
+
 /** First prose of the review: the summary the prompt asks for before the findings. */
 function extractSummary(text: string): string | null {
   const lines = text
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l && !/^#+\s/.test(l) && !/SUGGESTED ACTION:/i.test(l) && !/^FINDINGS?:/i.test(l));
-  const clean = (l: string) =>
-    l.replace(/^\d[.)]\s*/, "").replace(/^\*{0,2}summary[.:]?\*{0,2}[.:]?\s*/i, "").trim();
+  const clean = (l: string) => l.replace(SUMMARY_LABEL_RE, "").trim();
   // Prefer the line labeled "Summary" (or the line after a bare "Summary" label).
-  const idx = lines.findIndex((l) => /^(\d[.)]\s*)?\*{0,2}summary\b/i.test(l));
+  const idx = lines.findIndex((l) => /^[\*\s]*(\d+[.)]\s*)?\**\s*summary\b/i.test(l));
   let first = idx >= 0 ? clean(lines[idx]) : "";
   if (idx >= 0 && !first && lines[idx + 1]) first = clean(lines[idx + 1]);
   if (!first) first = lines.map(clean).find((l) => l.length > 40) ?? clean(lines[0] ?? "");
@@ -153,7 +155,10 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         reviewState = "missing";
       }
 
-      if (!entry.suggestedAction && (reviewState === "done" || reviewState === "archived")) {
+      // A summary starting with an unstripped "1. Summary." label means it was extracted by the
+      // older, buggier extractor: re-parse it from the timeline once the label stripping is fixed.
+      const staleSummary = Boolean(entry.summary && /^[\*\s]*\d*[.)]?\s*\**\s*summary\b/i.test(entry.summary));
+      if ((!entry.suggestedAction || staleSummary) && (reviewState === "done" || reviewState === "archived")) {
         try {
           const text = await reviewText(paseo, entry.agentId);
           const action = text ? parseAction(text) : undefined;
