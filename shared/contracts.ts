@@ -34,6 +34,8 @@ export const reviewItemSchema = z.object({
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
   /** Open PR that is (back) in draft. */
   isDraft: z.boolean(),
+  /** The PR head moved since the last review: what is on GitHub is not what was reviewed. */
+  newCommits: z.boolean(),
   seen: z.boolean(),
   reviewCount: z.number(),
   /** For "not-in-paseo": whether a clone already exists under ~/Documents/repositories. */
@@ -125,10 +127,10 @@ export const startPendingReviewRpc = defineRpc({
   output: z.object({ started: z.boolean(), message: z.string() }),
 });
 
-/** Force a fresh review of a tracked PR at its current head ("Re-review" button on the PR card). */
+/** Force a re-review of a tracked PR ("Re-review" buttons on the PR card): the full diff, or only commits pushed since the last review. */
 export const reReviewRpc = defineRpc({
   name: "orchestrator.reviews.rereview",
-  input: z.object({ key: z.string() }),
+  input: z.object({ key: z.string(), mode: z.enum(["full", "incremental"]) }),
   output: z.object({ started: z.boolean(), message: z.string() }),
 });
 

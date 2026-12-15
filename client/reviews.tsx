@@ -199,6 +199,8 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   const startPendingCall = useRpc(startPendingReviewRpc);
   const [startingKey, setStartingKey] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  /** Card whose summary is expanded to its full text (tap the summary to toggle). */
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   async function startPending(item: ReviewItem, mode: "add-repo" | "diff-only" | "start") {
     setStartingKey(item.key);
@@ -247,10 +249,10 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
     await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
   }
 
-  async function reReview(item: ReviewItem) {
-    setStartingKey(item.key);
+  async function reReview(item: ReviewItem, mode: "full" | "incremental") {
+    setStartingKey(`${item.key}:${mode}`);
     try {
-      const result = await reReviewCall({ key: item.key });
+      const result = await reReviewCall({ key: item.key, mode });
       toast.show(result.message, { variant: result.started ? "success" : "warning" });
     } catch (error) {
       toast.error((error as Error).message);
@@ -354,9 +356,17 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 {findingChips(item, theme).map((c) => (
                   <Chip key={`f-${c.label}`} label={c.label} color={c.color} theme={theme} />
                 ))}
+                {item.newCommits && !item.isDraft ? <Chip label="New commits" color={theme.colors.statusWarning} theme={theme} /> : null}
               </View>
             </View>
-            {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{shortSummary(item.summary)}</Text> : null}
+            {item.summary ? (
+              <Text
+                style={{ color: theme.colors.foreground, fontSize: 14 }}
+                onPress={() => setExpandedKey((k) => (k === item.key ? null : item.key))}
+              >
+                {expandedKey === item.key ? item.summary : shortSummary(item.summary)}
+              </Text>
+            ) : null}
             {item.reviewState === "awaiting-input" ? (
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>
@@ -420,7 +430,20 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} />
               ) : null}
               {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
-                <Button theme={theme} label={startingKey === item.key ? "Starting…" : "Re-review"} onPress={() => void reReview(item)} />
+                <>
+                  {item.newCommits ? (
+                    <Button
+                      theme={theme}
+                      label={startingKey === `${item.key}:incremental` ? "Starting…" : "Re-review new commits"}
+                      onPress={() => void reReview(item, "incremental")}
+                    />
+                  ) : null}
+                  <Button
+                    theme={theme}
+                    label={startingKey === `${item.key}:full` ? "Starting…" : "Re-review full PR"}
+                    onPress={() => void reReview(item, "full")}
+                  />
+                </>
               ) : null}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (

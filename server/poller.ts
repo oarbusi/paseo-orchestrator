@@ -135,10 +135,12 @@ async function startReReview(
   entry: ReviewedEntry,
   pr: SearchResult,
   newSha: string,
+  options: { forceFull?: boolean } = {},
 ): Promise<boolean> {
   const repo = pr.repository.nameWithOwner;
-  // Same head (manual "Re-review" with no new commits): a full diff re-review, not an empty one.
-  const incremental = entry.headSha && entry.headSha !== newSha ? await compareDiff(repo, entry.headSha, newSha) : null;
+  // Same head (manual re-review with no new commits) or an explicit full re-review: the full diff.
+  const incremental =
+    !options.forceFull && entry.headSha && entry.headSha !== newSha ? await compareDiff(repo, entry.headSha, newSha) : null;
   const diff = incremental ?? (await prDiff(pr.url));
   const truncated = diff.length > MAX_DIFF_CHARS;
   const round = (entry.reviewCount ?? 1) + 1;
@@ -150,6 +152,7 @@ async function startReReview(
       oldSha: entry.headSha,
       newSha,
       incremental: incremental !== null,
+      manualFull: options.forceFull,
       diff: truncated ? "" : diff,
       truncated,
       localCheckout,
@@ -165,10 +168,11 @@ async function startReReview(
   if (agent && (agent.status === "running" || agent.status === "initializing")) {
     return false; // Still working on the previous round; next poll picks up the new head.
   }
-  if (agent && !agent.archivedAt) {
+  if (agent && !options.forceFull && !agent.archivedAt) {
     const synced = await syncReviewWorktree(agent.cwd, pr.number);
     await ref.send(promptFor(synced));
   } else {
+    // A full re-review needs a fresh session: previous turns would bias it toward a delta review.
     ({ agentId, workspaceId } = await launchReviewer(paseo, repo, pr.number, promptFor));
   }
   await updateEntry(key, (e) => {
@@ -379,7 +383,11 @@ export function startPoller(): () => void {
 }
 
 /** RPC: force a re-review of a tracked PR at its current head ("Re-review" on the PR card). */
-export async function reReviewNow(paseo: PaseoApi, key: string): Promise<{ started: boolean; message: string }> {
+export async function reReviewNow(
+  paseo: PaseoApi,
+  key: string,
+  mode: "full" | "incremental",
+): Promise<{ started: boolean; message: string }> {
   if (!feature("prReviews")) return { started: false, message: "PR reviews are turned off in the plugin settings." };
   const entry = (await loadState()).reviewed[key];
   if (!entry) return { started: false, message: "This PR is not tracked by the reviews page." };
@@ -395,8 +403,8 @@ export async function reReviewNow(paseo: PaseoApi, key: string): Promise<{ start
   };
   const status = await prStatus({ url: pr.url });
   if (!status) return { started: false, message: "Could not fetch the PR status from GitHub." };
-  const started = await startReReview(paseo, key, entry, pr, status.headSha);
+  const started = await startReReview(paseo, key, entry, pr, status.headSha, { forceFull: mode === "full" });
   return started
-    ? { started: true, message: "Re-review started." }
+    ? { started: true, message: mode === "full" ? "Full re-review started." : "Re-review of the new commits started." }
     : { started: false, message: "The reviewer is still running; try again when it finishes." };
 }

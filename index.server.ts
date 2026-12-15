@@ -72,7 +72,7 @@ export default function contribute(server: PluginServerContext) {
     setPaseo(paseo);
     return startDraft(paseo, key);
   });
-  server.handle(reReviewRpc, ({ key }, { paseo }) => reReviewNow(paseo, key));
+  server.handle(reReviewRpc, ({ key, mode }, { paseo }) => reReviewNow(paseo, key, mode));
 
   server.handle(nonEpicViewRpc, (_input, { paseo }) => {
     setPaseo(paseo);

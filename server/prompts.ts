@@ -132,6 +132,8 @@ export function rereviewPrompt(input: {
   oldSha: string | null;
   newSha: string;
   incremental: boolean;
+  /** Explicit user request: review the whole PR as a fresh, complete review, not a delta. */
+  manualFull?: boolean;
   diff: string;
   truncated: boolean;
   localCheckout: boolean;
@@ -140,7 +142,9 @@ export function rereviewPrompt(input: {
 }): string {
   const scope = input.incremental
     ? `These are only the commits pushed since the last review (${input.oldSha?.slice(0, 7)}..${input.newSha.slice(0, 7)}).`
-    : "GitHub could not compare against the previously reviewed commit (likely a force-push), so this is the full PR diff.";
+    : input.manualFull
+      ? "You are explicitly asked for a full re-review: judge the entire PR as a complete review from scratch, not as a delta against the previous one."
+      : "GitHub could not compare against the previously reviewed commit (likely a force-push), so this is the full PR diff.";
   const diff = input.truncated
     ? `The diff is too large to inline. Read it with \`gh pr diff ${input.url}\`.`
     : `\`\`\`diff\n${input.diff}\`\`\``;
