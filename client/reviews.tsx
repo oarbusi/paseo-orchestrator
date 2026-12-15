@@ -1,10 +1,10 @@
 import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
-import { Button, Chip } from "./widgets";
+import { Button, Chip, IconButton } from "./widgets";
 import { useFeature } from "./settings";
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
-import { SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -249,6 +249,8 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   /** Card whose summary is expanded to its full text (tap the summary to toggle). */
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  /** Card whose secondary actions are open in the overflow modal. */
+  const [menuFor, setMenuFor] = useState<ReviewItem | null>(null);
 
   async function startPending(item: ReviewItem, mode: "add-repo" | "diff-only" | "start") {
     setStartingKey(item.key);
@@ -315,7 +317,35 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
     await refetch();
   }
 
+  /** The secondary actions for one card, shown in the overflow modal behind "…". */
+  function overflowRows(item: ReviewItem): Array<{ icon: string; label: string; onPress: () => void }> {
+    const rows: Array<{ icon: string; label: string; onPress: () => void }> = [];
+    const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState);
+    if (item.reviewState === "not-in-paseo") {
+      rows.push({ icon: "FileText", label: "Review diff only", onPress: () => void startPending(item, "diff-only") });
+    }
+    if (item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !inProgress) {
+      if (item.newCommits) rows.push({ icon: "FastForward", label: "Re-review new commits", onPress: () => void reReview(item, "incremental") });
+      rows.push({ icon: "RefreshCw", label: "Re-review full PR", onPress: () => void reReview(item, "full") });
+    }
+    const draftable = item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting";
+    if (draftable) {
+      if (item.draft?.state === "drafted" && item.draft.url) {
+        rows.push({ icon: "ExternalLink", label: "Open draft on GitHub", onPress: () => void openExternalUrl(item.draft!.url!) });
+      }
+      rows.push({
+        icon: "PenLine",
+        label: item.draft?.state === "drafted" ? "Redraft on GitHub" : item.draft?.state === "failed" ? "Retry draft" : "Draft on GitHub",
+        onPress: () => void draft(item),
+      });
+    }
+    rows.push({ icon: item.seen ? "RotateCcw" : "Check", label: item.seen ? "Mark unseen" : "Mark seen", onPress: () => markSeen.mutate({ keys: [item.key], seen: !item.seen }) });
+    rows.push({ icon: item.hidden ? "Eye" : "EyeOff", label: item.hidden ? "Unhide" : "Hide", onPress: () => hide.mutate({ keys: [item.key], hidden: !item.hidden }) });
+    return rows;
+  }
+
   return (
+    <>
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
       <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8, alignItems: layout.compact ? "stretch" : "center" }}>
         <View style={{ flexDirection: "row", gap: 6, flex: 1, flexWrap: "wrap", alignItems: "center" }}>
@@ -433,7 +463,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
                 {item.draft.state === "drafting" ? "Drafting GitHub review… (usually 1–3 minutes)" : item.draft.state === "drafted" ? `Draft review on GitHub: ${item.draft.message ?? ""}` : `Draft failed: ${item.draft.message ?? ""}`}
               </Text>
             ) : null}
-            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+            <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
               {item.reviewState === "awaiting-input" ? (
                 <Button
                   theme={theme}
@@ -442,15 +472,12 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
                   onPress={() => void startPending(item, "start")}
                 />
               ) : item.reviewState === "not-in-paseo" ? (
-                <>
-                  <Button
-                    theme={theme}
-                    primary
-                    label={startingKey === item.key ? "Starting…" : item.localClone ? "Add to Paseo & review" : "Clone, add & review"}
-                    onPress={() => void startPending(item, "add-repo")}
-                  />
-                  <Button theme={theme} label="Review diff only" onPress={() => void startPending(item, "diff-only")} />
-                </>
+                <Button
+                  theme={theme}
+                  primary
+                  label={startingKey === item.key ? "Starting…" : item.localClone ? "Add to Paseo & review" : "Clone, add & review"}
+                  onPress={() => void startPending(item, "add-repo")}
+                />
               ) : (
                 <AgentOpenButton
                   theme={theme}
@@ -462,45 +489,19 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
                   }}
                 />
               )}
+              <IconButton icon="ExternalLink" label="Open on GitHub" theme={theme} onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
-                <>
-                  {item.newCommits ? (
-                    <Button
-                      theme={theme}
-                      label={startingKey === `${item.key}:incremental` ? "Starting…" : "Re-review new commits"}
-                      onPress={() => void reReview(item, "incremental")}
-                    />
-                  ) : null}
-                  <Button
-                    theme={theme}
-                    label={startingKey === `${item.key}:full` ? "Starting…" : "Re-review full PR"}
-                    onPress={() => void reReview(item, "full")}
-                  />
-                </>
+                <IconButton
+                  icon="RefreshCw"
+                  label="Re-review"
+                  theme={theme}
+                  onPress={() => void reReview(item, item.newCommits ? "incremental" : "full")}
+                />
               ) : null}
-              <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (
-                <>
-                  {item.draft?.state === "drafted" && item.draft.url ? (
-                    <Button theme={theme} label="Open draft" onPress={() => void openExternalUrl(item.draft!.url!)} />
-                  ) : null}
-                  <Button
-                    theme={theme}
-                    label={item.draft?.state === "drafted" ? "Redraft on GitHub" : item.draft?.state === "failed" ? "Retry draft" : "Draft on GitHub"}
-                    onPress={() => void draft(item)}
-                  />
-                </>
+                <IconButton icon="PenLine" label="Draft review on GitHub" theme={theme} onPress={() => void draft(item)} />
               ) : null}
-              <Button
-                theme={theme}
-                label={item.seen ? "Mark unseen" : "Mark seen"}
-                onPress={() => markSeen.mutate({ keys: [item.key], seen: !item.seen })}
-              />
-              <Button
-                theme={theme}
-                label={item.hidden ? "Unhide" : "Hide"}
-                onPress={() => hide.mutate({ keys: [item.key], hidden: !item.hidden })}
-              />
+              <IconButton icon="MoreHorizontal" label="More actions" theme={theme} onPress={() => setMenuFor(item)} />
             </View>
           </View>
         );
@@ -515,6 +516,28 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
         </View>
       ) : null}
     </ScrollView>
+    <Modal title={menuFor ? `${menuFor.repo}#${menuFor.number} — actions` : ""} open={!!menuFor} onOpenChange={(open) => (!open ? setMenuFor(null) : undefined)}>
+      <Modal.Content>
+        {menuFor
+          ? overflowRows(menuFor).map((row) => (
+              <Pressable
+                key={row.label}
+                accessibilityRole="button"
+                accessibilityLabel={row.label}
+                onPress={() => {
+                  setMenuFor(null);
+                  row.onPress();
+                }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 }}
+              >
+                <Icon name={row.icon} size={16} color={theme.colors.foreground} />
+                <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{row.label}</Text>
+              </Pressable>
+            ))
+          : null}
+      </Modal.Content>
+    </Modal>
+    </>
   );
 }
 
