@@ -60,7 +60,15 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
 
 export { Button, Chip } from "./widgets";
 
-type Filter = "new" | "open" | "all";
+/** Legend for the card colors: what each color asks of you. */
+const LEGEND: Array<{ label: string; color: (theme: PluginTheme) => string }> = [
+  { label: "Needs you", color: (t) => t.colors.statusDanger },
+  { label: "Re-review", color: (t) => t.colors.statusWarning },
+  { label: "New", color: (t) => t.colors.accent },
+  { label: "Approved", color: (t) => t.colors.statusSuccess },
+  { label: "Merged", color: () => MERGED_PURPLE },
+  { label: "Quiet", color: (t) => t.colors.border },
+];
 
 const MY_ACTION_LABEL: Record<string, string> = {
   APPROVED: "You approved",
@@ -193,6 +201,23 @@ function comparePriority(a: ReviewItem, b: ReviewItem): number {
   return tier(a) - tier(b) || severityRank(a) - severityRank(b) || b.at.localeCompare(a.at);
 }
 
+/**
+ * Card color = what this PR needs from you, matching the legend row:
+ * red needs you now · orange needs a re-review (or a missing agent) · blue is an unread verdict ·
+ * green you already approved · purple merged · gray quiet or closed.
+ */
+function needsColor(item: ReviewItem, theme: PluginTheme): { color: string; strong: boolean } {
+  if (item.prState === "MERGED") return { color: MERGED_PURPLE, strong: true };
+  if (item.prState === "CLOSED") return { color: theme.colors.border, strong: false };
+  if (item.reviewState === "needs-attention" || item.reviewState === "awaiting-input") return { color: theme.colors.statusDanger, strong: true };
+  if (item.reviewState === "not-in-paseo") return { color: theme.colors.statusWarning, strong: true };
+  if (item.isDraft || item.reviewState === "reviewing") return { color: theme.colors.foregroundMuted, strong: true };
+  if (item.newCommits) return { color: theme.colors.statusWarning, strong: true };
+  if (!item.seen) return { color: theme.colors.accent, strong: true };
+  if (item.myAction === "APPROVED") return { color: theme.colors.statusSuccess, strong: true };
+  return { color: theme.colors.border, strong: false };
+}
+
 /** The PR reviews page as a full-page screen. "Open review" arranges the agent's workspace with the review pane beside the chat. */
 export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
   return (
@@ -238,7 +263,6 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
     }
   }
   const toast = useToast();
-  const [filter, setFilter] = useState<Filter>("new");
 
   const markSeen = useMutation({
     mutationFn: (input: { keys: string[]; seen: boolean }) => markSeenCall(input),
@@ -251,20 +275,16 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
   });
   const [showOlder, setShowOlder] = useState(false);
 
-  const { items, olderCount } = useMemo(() => {
+  // One list, most needing-you first. Hidden cards and PRs closed more than N days ago stay out
+  // unless "Show older" is on.
+  const { items, olderCount, unseenCount } = useMemo(() => {
     const all = data?.items ?? [];
-    if (filter === "new")
-      return {
-        items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN" && !i.isDraft).sort(comparePriority),
-        olderCount: 0,
-      };
-    if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN").sort(comparePriority), olderCount: 0 };
-    // All: hidden cards and PRs closed more than N days ago stay out unless "Show older" is on.
     const cutoff = Date.now() - (data?.allTabClosedDays ?? 5) * 24 * 60 * 60 * 1000;
     const isOld = (i: ReviewItem) => i.prState !== "OPEN" && !!i.closedAt && new Date(i.closedAt).getTime() < cutoff;
     const tucked = all.filter((i) => i.hidden || isOld(i));
-    return { items: (showOlder ? all : all.filter((i) => !tucked.includes(i))).sort(comparePriority), olderCount: tucked.length };
-  }, [data, filter, showOlder]);
+    const visible = (showOlder ? all : all.filter((i) => !tucked.includes(i))).sort(comparePriority);
+    return { items: visible, olderCount: tucked.length, unseenCount: visible.filter((i) => !i.seen && i.prState === "OPEN" && !i.isDraft).length };
+  }, [data, showOlder]);
   const closedVisible = items.filter((i) => (i.prState === "MERGED" || i.prState === "CLOSED") && !i.hidden);
 
   const pad = layout.compact ? 16 : 24;
@@ -298,22 +318,16 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: pad, gap: 12 }}>
       <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8, alignItems: layout.compact ? "stretch" : "center" }}>
-        <View style={{ flexDirection: "row", gap: 6, flex: 1 }}>
-          {(["new", "open", "all"] as const).map((f) => (
-            <Button
-              key={f}
-              theme={theme}
-              primary={filter === f}
-              label={f === "new" ? `New (${data?.unseen ?? 0})` : f === "open" ? "Open on GitHub" : "All"}
-              onPress={() => setFilter(f)}
-            />
+        <View style={{ flexDirection: "row", gap: 6, flex: 1, flexWrap: "wrap", alignItems: "center" }}>
+          {LEGEND.map((l) => (
+            <Chip key={l.label} label={l.label} color={l.color(theme)} theme={theme} />
           ))}
         </View>
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          {filter === "new" && items.length > 0 ? (
-            <Button theme={theme} label="Mark all seen" onPress={() => markSeen.mutate({ keys: items.map((i) => i.key), seen: true })} />
+        <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+          {unseenCount > 0 ? (
+            <Button theme={theme} label={`Mark all seen (${unseenCount})`} onPress={() => markSeen.mutate({ keys: items.filter((i) => !i.seen).map((i) => i.key), seen: true })} />
           ) : null}
-          {filter === "all" && closedVisible.length > 0 ? (
+          {closedVisible.length > 0 ? (
             <Button
               theme={theme}
               label={`Clear closed (${closedVisible.length})`}
@@ -329,32 +343,21 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
 
       {isLoading ? <Text style={muted}>Loading reviews…</Text> : null}
       {error ? <Text style={{ color: theme.colors.statusDanger }}>{(error as Error).message}</Text> : null}
-      {!isLoading && !error && items.length === 0 ? (
-        <Text style={muted}>{filter === "new" ? "Nothing new. Reviews from the poller show up here." : "No reviews yet."}</Text>
-      ) : null}
+      {!isLoading && !error && items.length === 0 ? <Text style={muted}>No reviews yet. Reviews from the poller show up here.</Text> : null}
 
       {items.map((item) => {
         const v = verdict(item, theme);
-        const merged = item.prState === "MERGED";
         const closed = item.prState === "CLOSED";
-        const approved = !merged && !closed && !item.isDraft && item.myAction === "APPROVED";
         const chips = statusChips(item, v, theme);
+        const need = needsColor(item, theme);
         return (
           <View
             key={item.key}
             style={{
               backgroundColor: theme.colors.surface1,
               borderWidth: 1,
-              borderColor: merged
-                ? MERGED_PURPLE
-                : item.isDraft
-                  ? theme.colors.foregroundMuted
-                  : approved
-                  ? theme.colors.statusSuccess
-                  : !item.seen && !closed
-                    ? theme.colors.accent
-                    : theme.colors.border,
-              borderLeftWidth: merged || approved || item.isDraft ? 4 : 1,
+              borderColor: need.color,
+              borderLeftWidth: need.strong ? 4 : 1,
               opacity: closed ? 0.7 : 1,
               borderRadius: 12,
               padding: layout.compact ? 12 : 16,
@@ -502,7 +505,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
           </View>
         );
       })}
-      {filter === "all" && olderCount > 0 ? (
+      {olderCount > 0 ? (
         <View style={{ alignItems: "center" }}>
           <Button
             theme={theme}
