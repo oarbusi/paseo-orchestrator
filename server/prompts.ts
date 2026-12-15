@@ -3,7 +3,18 @@ import type { WorkDiff } from "./git";
 import { PR_OWNER_DONE, PR_REPLY, PR_RESOLVE, PR_UNADDRESSED } from "./scripts";
 
 /** Appended to every implementer session. Describes what happens around it, not how to code. */
-export function implementerInstructions(reviewLoop = true): string {
+export function implementerInstructions(reviewLoop = true, canPr = true): string {
+  if (!canPr) {
+    // No remote: the loop still reviews, but nothing is pushed and no PR is opened.
+    const opening = reviewLoop
+      ? `An automated reviewer checks your diff after each turn in which your changes differ from the last review. Its findings arrive as a message. Address blocking findings, then end your turn. Do not commit until you receive a message starting with "Automated review passed"; then commit with a message that follows the repository's conventions.`
+      : `When the change is complete, commit following the repository's conventions.`;
+    return `# Local work protocol (paseo-orchestrator)
+
+The user authorizes you to commit to the current branch. This folder has no git remote, so the work stays local: never push, never open a PR.
+
+${opening}`;
+  }
   const opening = reviewLoop
     ? `An automated reviewer checks your diff after each turn in which your changes differ from the last review. Its findings arrive as a message. Address blocking findings, then end your turn. Do not commit, push or open a PR until you receive a message starting with "Automated review passed".`
     : `When the change is complete and the focused tests pass, commit following the repository's conventions, push the branch, and open a draft PR with \`gh pr create --draft\` (follow the PR template if there is one).`;
@@ -97,16 +108,20 @@ Reply with:
 ${diff}`;
 }
 
-export function lgtmMessage(round: number, review: string): string {
+export function lgtmMessage(round: number, review: string, canPr = true): string {
+  const next = canPr
+    ? `1. Commit with a message that follows the repository's conventions.
+2. Push the branch.
+3. Open a draft PR with \`gh pr create --draft\`, following the repository's PR template if there is one.
+4. End your turn. The orchestrator watches the PR and wakes you when there is something to do (do not call subscribe_change_request).`
+    : `1. Commit with a message that follows the repository's conventions.
+2. End your turn. This folder has no remote, so there is nothing to push and no PR to open.`;
   return `Automated review passed (round ${round}). Reviewer notes, minor items are optional:
 
 ${review}
 
 Next:
-1. Commit with a message that follows the repository's conventions.
-2. Push the branch.
-3. Open a draft PR with \`gh pr create --draft\`, following the repository's PR template if there is one.
-4. End your turn. The orchestrator watches the PR and wakes you when there is something to do (do not call subscribe_change_request).`;
+${next}`;
 }
 
 export function changesMessage(round: number, review: string): string {

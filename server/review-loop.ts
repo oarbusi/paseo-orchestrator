@@ -3,7 +3,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { AgentPermissionRequest, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/server";
 import { MAX_REVIEW_ROUNDS, META } from "./config";
-import { collectWorkDiff } from "./git";
+import { collectWorkDiff, remoteConfigured } from "./git";
 import { agentConfigFromProfile, findProfile } from "./profiles";
 import {
   changesMessage,
@@ -154,7 +154,7 @@ async function onReviewerDone(
   let message: string;
   if (lgtm) {
     stage = "approved";
-    message = lgtmMessage(round, review);
+    message = lgtmMessage(round, review, snapshot ? await remoteConfigured(snapshot.agent.cwd) : true);
   } else if (round < MAX_REVIEW_ROUNDS) {
     stage = "implementing";
     message = changesMessage(round, review);
@@ -245,7 +245,9 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         metadata = { ...request.metadata, ...toJson(meta) };
       }
       if (!meta) return;
-      const extra = meta.role === "implementer" ? implementerInstructions(loopOn(meta)) : reviewerInstructions();
+      // Manual sessions in folders without a remote (e.g. the writing folders) get the review loop
+      // but not the PR steps: nothing there can be pushed or opened as a PR.
+      const extra = meta.role === "implementer" ? implementerInstructions(loopOn(meta), await remoteConfigured(request.cwd)) : reviewerInstructions();
       return {
         ...request,
         appendSystemPrompt: [...(request.appendSystemPrompt ?? []), extra],

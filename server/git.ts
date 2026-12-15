@@ -22,6 +22,17 @@ async function resolveBaseRef(cwd: string): Promise<string | null> {
   return null;
 }
 
+/**
+ * Whether the folder can have a PR at all: a git repo with at least one remote. Everything the
+ * implementer flow ends in — pushing, `gh pr create`, PR babysitting — needs one, so folders
+ * without it (local-only repos like the writing folders) get the loop without the PR steps.
+ */
+export async function remoteConfigured(cwd: string): Promise<boolean> {
+  if (!(await tryRun("git", ["rev-parse", "--is-inside-work-tree"], cwd))) return false;
+  const remotes = await tryRun("git", ["remote"], cwd);
+  return Boolean(remotes?.trim());
+}
+
 /** Returns null when cwd is not a git repo or there is nothing to review. */
 export async function collectWorkDiff(cwd: string): Promise<WorkDiff | null> {
   if (!(await tryRun("git", ["rev-parse", "--is-inside-work-tree"], cwd))) return null;
