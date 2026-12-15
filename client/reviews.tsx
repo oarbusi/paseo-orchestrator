@@ -189,6 +189,33 @@ export function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; 
   }
 }
 
+/**
+ * Priority tiers: what needs the user first, not what was reviewed last.
+ * 0 stuck (needs you) · 1 waiting to start · 2 stale review (new commits) · 3 unread verdict ·
+ * 4 open, nothing to do · 5 draft · 6 merged/closed.
+ */
+function tier(item: ReviewItem): number {
+  if (item.prState !== "OPEN") return 6;
+  if (item.reviewState === "needs-attention" || item.reviewState === "awaiting-input") return 0;
+  if (item.reviewState === "not-in-paseo") return 1;
+  if (item.isDraft) return 5;
+  if (item.newCommits) return 2;
+  if (!item.seen) return 3;
+  return 4;
+}
+
+/** Within a tier: blockers and change requests first, approvals and no-findings last. */
+function severityRank(item: ReviewItem): number {
+  if (item.findings && item.findings.blocker > 0) return 0;
+  if (item.suggestedAction === "REQUEST_CHANGES") return 1;
+  if (item.suggestedAction === "COMMENT") return 2;
+  return 3;
+}
+
+function comparePriority(a: ReviewItem, b: ReviewItem): number {
+  return tier(a) - tier(b) || severityRank(a) - severityRank(b) || b.at.localeCompare(a.at);
+}
+
 export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const { data, isLoading, error, refetch, isFetching } = useReviews();
   const queryClient = useQueryClient();
@@ -230,13 +257,17 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
 
   const { items, olderCount } = useMemo(() => {
     const all = data?.items ?? [];
-    if (filter === "new") return { items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN" && !i.isDraft), olderCount: 0 };
-    if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN"), olderCount: 0 };
+    if (filter === "new")
+      return {
+        items: all.filter((i) => !i.seen && !i.hidden && i.prState === "OPEN" && !i.isDraft).sort(comparePriority),
+        olderCount: 0,
+      };
+    if (filter === "open") return { items: all.filter((i) => !i.hidden && i.prState === "OPEN").sort(comparePriority), olderCount: 0 };
     // All: hidden cards and PRs closed more than N days ago stay out unless "Show older" is on.
     const cutoff = Date.now() - (data?.allTabClosedDays ?? 5) * 24 * 60 * 60 * 1000;
     const isOld = (i: ReviewItem) => i.prState !== "OPEN" && !!i.closedAt && new Date(i.closedAt).getTime() < cutoff;
     const tucked = all.filter((i) => i.hidden || isOld(i));
-    return { items: showOlder ? all : all.filter((i) => !tucked.includes(i)), olderCount: tucked.length };
+    return { items: (showOlder ? all : all.filter((i) => !tucked.includes(i))).sort(comparePriority), olderCount: tucked.length };
   }, [data, filter, showOlder]);
   const closedVisible = items.filter((i) => (i.prState === "MERGED" || i.prState === "CLOSED") && !i.hidden);
 
