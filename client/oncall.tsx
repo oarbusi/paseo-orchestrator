@@ -1,6 +1,7 @@
+import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -107,7 +108,18 @@ function jobChip(job: OncallJobView, theme: Theme, idle = "Not analyzed"): { lab
   return { label: "Analyzed", color: theme.colors.statusSuccess };
 }
 
+/** The on-call page as a full-page screen. "Open agent" navigates to the agent. */
 export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
+  return <OncallPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+}
+
+/** The on-call page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+export function OncallPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
+  const panes = useAgentPanes(workspaceId, tab.id);
+  return <OncallPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+}
+
+function OncallPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useOncall();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -138,12 +150,12 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
     weekly: useRpc(oncallWeeklyRpc),
   };
 
-  async function act(id: string, fn: () => Promise<{ ok: boolean; message: string; agentId?: string }>, openAgent = false) {
+  async function act(id: string, fn: () => Promise<{ ok: boolean; message: string; agentId?: string }>, thenOpenAgent = false) {
     setBusy(id);
     try {
       const r = await fn();
       toast.show(r.message, { variant: r.ok ? "success" : "warning" });
-      if (openAgent && r.ok && r.agentId && navigation) navigation.openAgent({ agentId: r.agentId });
+      if (thenOpenAgent && r.ok && r.agentId && openAgent) openAgent(r.agentId);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -228,12 +240,16 @@ export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
 
   function renderAgentButton(job: OncallJobView) {
     const id = job?.fix?.agentId ?? job?.agentId;
-    return id && navigation ? <Button theme={theme} label={job?.fix ? "Open fix agent" : "Open agent"} onPress={() => navigation.openAgent({ agentId: id, focusHost: navigation.supportsFocusHost || undefined })} /> : null;
+    if (!id || !openAgent) return null;
+    const open = openAgentIds?.includes(id) ?? false;
+    return <Button theme={theme} label={open ? "Close agent" : job?.fix ? "Open fix agent" : "Open agent"} onPress={() => openAgent(id)} />;
   }
 
   function renderReproButton(job: OncallJobView) {
     const id = job?.repro?.agentId;
-    return id && navigation ? <Button theme={theme} label="Open repro agent" onPress={() => navigation.openAgent({ agentId: id, focusHost: navigation.supportsFocusHost || undefined })} /> : null;
+    if (!id || !openAgent) return null;
+    const open = openAgentIds?.includes(id) ?? false;
+    return <Button theme={theme} label={open ? "Close agent" : "Open repro agent"} onPress={() => openAgent(id)} />;
   }
 
   /** Triage recommendation, shown first on the card: the one action to take. */

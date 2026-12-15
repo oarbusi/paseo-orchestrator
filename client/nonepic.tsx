@@ -1,6 +1,7 @@
+import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -70,7 +71,18 @@ function startable(t: Ticket): boolean {
   return !!t.repo;
 }
 
+/** The non-epic page as a full-page screen. "Open agent" navigates to the ticket's agent. */
 export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) {
+  return <NonEpicPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+}
+
+/** The non-epic page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+export function NonEpicPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
+  const panes = useAgentPanes(workspaceId, tab.id);
+  return <NonEpicPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+}
+
+function NonEpicPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useNonEpic();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -255,8 +267,13 @@ export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) 
             ) : null}
 
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {t.started && navigation ? (
-                <Button theme={theme} primary label="Open agent" onPress={() => navigation.openAgent({ agentId: t.started!.agentId })} />
+              {t.started && openAgent ? (
+                <Button
+                  theme={theme}
+                  primary
+                  label={openAgentIds?.includes(t.started.agentId) ? "Close agent" : "Open agent"}
+                  onPress={() => openAgent(t.started!.agentId)}
+                />
               ) : null}
               {startable(t) && t.triage.effort === "non-coding" ? (
                 <>

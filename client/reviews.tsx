@@ -1,5 +1,6 @@
+import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
-import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
@@ -216,7 +217,18 @@ function comparePriority(a: ReviewItem, b: ReviewItem): number {
   return tier(a) - tier(b) || severityRank(a) - severityRank(b) || b.at.localeCompare(a.at);
 }
 
+/** The PR reviews page as a full-page screen. "Open review" navigates to the agent. */
 export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
+  return <ReviewsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+}
+
+/** The PR reviews page as a workspace panel: "Open review" splits an agent chat pane beside it. */
+export function ReviewsPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
+  const panes = useAgentPanes(workspaceId, tab.id);
+  return <ReviewsPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+}
+
+function ReviewsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useReviews();
   const queryClient = useQueryClient();
   const markSeenCall = useRpc(markSeenRpc);
@@ -294,7 +306,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   }
 
   function openReview(item: ReviewItem) {
-    if (navigation) navigation.openAgent({ agentId: item.agentId, focusHost: navigation.supportsFocusHost || undefined });
+    if (openAgent) openAgent(item.agentId);
     if (!item.seen) markSeen.mutate({ keys: [item.key], seen: true });
   }
 
@@ -457,8 +469,13 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                   />
                   <Button theme={theme} label="Review diff only" onPress={() => void startPending(item, "diff-only")} />
                 </>
-              ) : navigation ? (
-                <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} />
+              ) : openAgent ? (
+                <Button
+                  theme={theme}
+                  primary
+                  label={openAgentIds?.includes(item.agentId) ? "Close agent" : "Open review"}
+                  onPress={() => openReview(item)}
+                />
               ) : null}
               {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
                 <>

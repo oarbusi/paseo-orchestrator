@@ -1,10 +1,10 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { MyPrsScreen, MyPrsSidebarItem } from "./client/my-prs";
-import { NonEpicScreen, NonEpicSidebarItem } from "./client/nonepic";
-import { OncallScreen, OncallSidebarItem } from "./client/oncall";
-import { ReviewsScreen, ReviewsSidebarItem } from "./client/reviews";
+import { MyPrsScreen, MyPrsPanel, MyPrsSidebarItem } from "./client/my-prs";
+import { NonEpicScreen, NonEpicPanel, NonEpicSidebarItem } from "./client/nonepic";
+import { OncallScreen, OncallPanel, OncallSidebarItem } from "./client/oncall";
+import { ReviewsScreen, ReviewsPanel, ReviewsSidebarItem } from "./client/reviews";
 import { OrchestratorSettings } from "./client/settings";
-import { DocsScreen, DocsSidebarItem } from "./client/docs";
+import { DocsScreen, DocsPanel, DocsSidebarItem } from "./client/docs";
 import { babysitStartRpc, nonEpicTriageRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 
 export default function contribute(client: PluginClientContext) {
@@ -112,7 +112,38 @@ export default function contribute(client: PluginClientContext) {
       openScreen({ screenId: "docs" });
     },
   });
+  // Page panels: each orchestrator page can also live as a tab beside a session, so the page and
+  // an agent chat are visible at the same time. The chat pane only opens from the page's buttons.
+  const removeReviewsPanel = client.addWorkspacePanel({ id: "reviews", title: "PR reviews", icon: "GitPullRequest", Component: ReviewsPanel });
+  const removeMyPrsPanel = client.addWorkspacePanel({ id: "my-prs", title: "My PRs", icon: "GitBranch", Component: MyPrsPanel });
+  const removeOncallPanel = client.addWorkspacePanel({ id: "oncall", title: "On-call", icon: "Siren", Component: OncallPanel });
+  const removeNonEpicPanel = client.addWorkspacePanel({ id: "non-epic", title: "Non-epic", icon: "ListTodo", Component: NonEpicPanel });
+  const removeDocsPanel = client.addWorkspacePanel({ id: "docs", title: "Docs", icon: "FileText", Component: DocsPanel });
+  const removePaneItems = [
+    { id: "reviews", title: "Orchestrator: PR reviews pane", icon: "Columns2", keywords: ["review", "pr", "pane", "orchestrator"] },
+    { id: "my-prs", title: "Orchestrator: My PRs pane", icon: "Columns2", keywords: ["babysit", "pr", "pane", "orchestrator"] },
+    { id: "oncall", title: "Orchestrator: on-call pane", icon: "Columns2", keywords: ["oncall", "help", "pane", "orchestrator"] },
+    { id: "non-epic", title: "Orchestrator: non-epic pane", icon: "Columns2", keywords: ["jira", "triage", "pane", "orchestrator"] },
+    { id: "docs", title: "Orchestrator: docs pane", icon: "Columns2", keywords: ["docs", "writing", "pane", "orchestrator"] },
+  ].map((page) =>
+    client.addCommandCenterItem({
+      id: `open-${page.id}-pane`,
+      title: page.title,
+      icon: page.icon,
+      keywords: page.keywords,
+      context: "workspace",
+      onSelect({ workspaceLayout }) {
+        workspaceLayout.open({ panelId: page.id });
+      },
+    }),
+  );
   return () => {
+    for (const remove of removePaneItems) remove();
+    removeReviewsPanel();
+    removeMyPrsPanel();
+    removeOncallPanel();
+    removeNonEpicPanel();
+    removeDocsPanel();
     removeDocsScreen();
     removeDocsSidebar();
     removeDocsItem();

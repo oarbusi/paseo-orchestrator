@@ -1,5 +1,6 @@
+import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -36,7 +37,18 @@ interface Row {
   babysat?: BabysatItem;
 }
 
+/** The My PRs page as a full-page screen. "Open agent" navigates to the babysitter. */
 export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
+  return <MyPrsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+}
+
+/** The My PRs page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+export function MyPrsPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
+  const panes = useAgentPanes(workspaceId, tab.id);
+  return <MyPrsPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+}
+
+function MyPrsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
   const reviews = useReviews();
   const candidates = useCandidates();
   const startCall = useRpc(babysitStartRpc);
@@ -90,7 +102,7 @@ export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
           queryClient.invalidateQueries({ queryKey: CANDIDATES_KEY }),
           queryClient.invalidateQueries({ queryKey: ["orchestrator", "reviews"] }),
         ]);
-        if (result.agentId && navigation) navigation.openAgent({ agentId: result.agentId });
+        if (result.agentId && openAgent) openAgent(result.agentId);
       }
     } catch (error) {
       toast.error((error as Error).message);
@@ -186,21 +198,21 @@ export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
       {candidates.error ? <Text style={{ color: theme.colors.statusDanger }}>{(candidates.error as Error).message}</Text> : null}
       {!loading && rows.length === 0 ? <Text style={muted}>You have no open PRs.</Text> : null}
 
-      {rows.map((row) => (
-        <PrCard
-          key={row.url}
-          row={row}
-          theme={theme}
-          compact={layout.compact}
-          starting={starting === row.url}
-          onBabysit={() => void babysit(row.url)}
-          onOpenAgent={
-            navigation && (row.babysat || row.candidate?.babysitterId)
-              ? () => navigation.openAgent({ agentId: row.babysat?.agentId ?? row.candidate!.babysitterId! })
-              : undefined
-          }
-        />
-      ))}
+      {rows.map((row) => {
+        const agentId = row.babysat?.agentId ?? row.candidate?.babysitterId;
+        return (
+          <PrCard
+            key={row.url}
+            row={row}
+            theme={theme}
+            compact={layout.compact}
+            starting={starting === row.url}
+            onBabysit={() => void babysit(row.url)}
+            onOpenAgent={openAgent && agentId ? () => openAgent(agentId) : undefined}
+            paneOpen={!!agentId && (openAgentIds?.includes(agentId) ?? false)}
+          />
+        );
+      })}
     </ScrollView>
   );
 }
@@ -212,6 +224,8 @@ function PrCard(props: {
   starting: boolean;
   onBabysit: () => void;
   onOpenAgent?: () => void;
+  /** The agent's chat pane is open beside the page, so the button closes it. */
+  paneOpen?: boolean;
 }) {
   const { row, theme } = props;
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
@@ -257,7 +271,7 @@ function PrCard(props: {
       </View>
       <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
         {props.onOpenAgent ? (
-          <Button theme={theme} primary label="Open agent" onPress={props.onOpenAgent} />
+          <Button theme={theme} primary label={props.paneOpen ? "Close agent" : "Open agent"} onPress={props.onOpenAgent} />
         ) : !blocked ? (
           <Button theme={theme} primary label={props.starting ? "Starting…" : "Babysit"} onPress={props.onBabysit} />
         ) : null}
