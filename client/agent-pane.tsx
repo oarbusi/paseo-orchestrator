@@ -22,6 +22,8 @@ export type OrchestratorPageProps = {
 export type AgentPanes = {
   /** Agent ids that currently have an open chat pane tab. */
   openIds: string[];
+  /** The agent whose chat is the focused tab right now, if any. */
+  focusedId: string | null;
   /** Opens the agent's chat pane beside the calling page's pane; reveals it if already open. */
   open(agentId: string): void;
   /** Closes the agent's chat pane tab. Does nothing when it is not open. */
@@ -39,6 +41,10 @@ export function useAgentPanes(workspaceId: string, ownTabId: string | undefined)
   const openIds = useWorkspaceLayout(workspaceId, (state) =>
     state.tabs.filter((t) => t.panelId === AGENT_PANEL_ID).map((t) => String(t.params.agentId ?? "")),
   );
+  const focusedId = useWorkspaceLayout(workspaceId, (state) => {
+    const tab = state.focusedTabId ? state.tabs.find((t) => t.id === state.focusedTabId) : undefined;
+    return tab && tab.panelId === AGENT_PANEL_ID ? String(tab.params.agentId ?? "") || null : null;
+  });
 
   const open = useCallback(
     (agentId: string) => {
@@ -78,7 +84,7 @@ export function useAgentPanes(workspaceId: string, ownTabId: string | undefined)
 
   const toggle = useCallback((agentId: string) => (openIds.includes(agentId) ? close(agentId) : open(agentId)), [openIds, close, open]);
 
-  return { openIds, open, close, toggle };
+  return { openIds, focusedId, open, close, toggle };
 }
 
 /** An openAgent callback for a page running as a screen: navigate to the agent like the app does. */
@@ -131,10 +137,13 @@ export function AgentOpenButton({ theme, agentId, label, primary, onOpen }: {
 
   if (env.surface === "panel") {
     const open = env.panes.openIds.includes(agentId);
+    // Filled = this agent's chat is on screen now; outlined = open in the background; plain = closed.
+    const variant = env.panes.focusedId === agentId ? "focused" : open ? "open" : undefined;
     return (
       <Button
         theme={theme}
-        primary={primary}
+        primary={primary && !variant}
+        variant={variant}
         label={open ? "Close agent" : label}
         onPress={() => {
           env.panes.toggle(agentId);

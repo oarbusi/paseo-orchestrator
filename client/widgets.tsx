@@ -9,7 +9,15 @@ export function Chip({ label, color, theme }: { label: string; color: string; th
   );
 }
 
-export function Button({ label, onPress, theme, primary }: { label: string; onPress: () => void; theme: PluginTheme; primary?: boolean }) {
+export function Button({ label, onPress, theme, primary, variant }: {
+  label: string;
+  onPress: () => void;
+  theme: PluginTheme;
+  primary?: boolean;
+  /** "focused" fills the button; "open" outlines it in the accent color. */
+  variant?: "open" | "focused";
+}) {
+  const filled = primary || variant === "focused";
   return (
     <Pressable
       accessibilityRole="button"
@@ -20,10 +28,12 @@ export function Button({ label, onPress, theme, primary }: { label: string; onPr
         paddingVertical: 6,
         borderRadius: 8,
         alignSelf: "flex-start",
-        backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
+        backgroundColor: filled ? theme.colors.accent : theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: variant === "open" ? theme.colors.accent : "transparent",
       }}
     >
-      <Text style={{ color: primary ? theme.colors.accentForeground : theme.colors.foreground, fontSize: 13 }}>{label}</Text>
+      <Text style={{ color: filled ? theme.colors.accentForeground : theme.colors.foreground, fontSize: 13 }}>{label}</Text>
     </Pressable>
   );
 }

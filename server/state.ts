@@ -374,15 +374,33 @@ const EMPTY_ONCALL: OncallState = { weeks: [], covers: [], picked: [], help: { i
 
 const EMPTY_NON_EPIC: NonEpicState = { status: "idle", order: [], tickets: {} };
 
+const RECOMMENDATIONS: OncallRecommendation[] = ["reply", "ask-info", "repro", "fix", "none"];
+
+/** Backfills triage fields added after the first triages were persisted (recommendation, recommendationReason, repro). */
+function migrateOncallJobs(oncall: OncallState): void {
+  for (const job of Object.values(oncall.jobs)) {
+    if (!job.triage) continue;
+    const t = job.triage as Partial<OncallTriage>;
+    job.triage = {
+      ...t,
+      recommendation: RECOMMENDATIONS.includes(t.recommendation as OncallRecommendation) ? (t.recommendation as OncallRecommendation) : "none",
+      recommendationReason: t.recommendationReason ?? "",
+      repro: t.repro ?? null,
+    } as OncallTriage;
+  }
+}
+
 export async function loadState(): Promise<PollerState> {
   try {
     const parsed = JSON.parse(await readFile(STATE_FILE, "utf8")) as Partial<PollerState>;
+    const oncall: OncallState = { ...EMPTY_ONCALL, ...(parsed.oncall ?? {}) };
+    migrateOncallJobs(oncall);
     return {
       reviewed: parsed.reviewed ?? {},
       babysat: parsed.babysat ?? {},
       calibration: parsed.calibration ?? { compared: 0, agreed: 0 },
       nonEpic: { ...EMPTY_NON_EPIC, ...(parsed.nonEpic ?? {}) },
-      oncall: { ...EMPTY_ONCALL, ...(parsed.oncall ?? {}) },
+      oncall,
       docs: parsed.docs ?? {},
       workspaces: parsed.workspaces ?? {},
     };
