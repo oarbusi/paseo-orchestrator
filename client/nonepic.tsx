@@ -1,4 +1,4 @@
-import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -71,18 +71,26 @@ function startable(t: Ticket): boolean {
   return !!t.repo;
 }
 
-/** The non-epic page as a full-page screen. "Open agent" navigates to the ticket's agent. */
+/** The non-epic page as a full-page screen. "Open agent" arranges the workspace with the page beside the chat. */
 export function NonEpicScreen({ theme, layout, navigation }: PluginScreenProps) {
-  return <NonEpicPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+  return (
+    <AgentOpenProvider navigation={navigation} pagePanelId="non-epic">
+      <NonEpicPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />
+    </AgentOpenProvider>
+  );
 }
 
-/** The non-epic page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+/** The non-epic page as a workspace panel: "Open agent" toggles an agent chat pane beside it. */
 export function NonEpicPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const panes = useAgentPanes(workspaceId, tab.id);
-  return <NonEpicPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+  return (
+    <AgentOpenProvider panes={panes}>
+      <NonEpicPage theme={theme} layout={layout} openAgent={panes.toggle} />
+    </AgentOpenProvider>
+  );
 }
 
-function NonEpicPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
+function NonEpicPage({ theme, layout }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useNonEpic();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -267,14 +275,7 @@ function NonEpicPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPag
             ) : null}
 
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-              {t.started && openAgent ? (
-                <Button
-                  theme={theme}
-                  primary
-                  label={openAgentIds?.includes(t.started.agentId) ? "Close agent" : "Open agent"}
-                  onPress={() => openAgent(t.started!.agentId)}
-                />
-              ) : null}
+              {t.started ? <AgentOpenButton theme={theme} primary agentId={t.started.agentId} label="Open agent" /> : null}
               {startable(t) && t.triage.effort === "non-coding" ? (
                 <>
                   <Button

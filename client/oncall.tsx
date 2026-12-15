@@ -1,4 +1,4 @@
-import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -108,18 +108,26 @@ function jobChip(job: OncallJobView, theme: Theme, idle = "Not analyzed"): { lab
   return { label: "Analyzed", color: theme.colors.statusSuccess };
 }
 
-/** The on-call page as a full-page screen. "Open agent" navigates to the agent. */
+/** The on-call page as a full-page screen. "Open agent" arranges the workspace with the page beside the chat. */
 export function OncallScreen({ theme, layout, navigation }: PluginScreenProps) {
-  return <OncallPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+  return (
+    <AgentOpenProvider navigation={navigation} pagePanelId="oncall">
+      <OncallPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />
+    </AgentOpenProvider>
+  );
 }
 
-/** The on-call page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+/** The on-call page as a workspace panel: "Open agent" toggles an agent chat pane beside it. */
 export function OncallPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const panes = useAgentPanes(workspaceId, tab.id);
-  return <OncallPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+  return (
+    <AgentOpenProvider panes={panes}>
+      <OncallPage theme={theme} layout={layout} openAgent={panes.toggle} />
+    </AgentOpenProvider>
+  );
 }
 
-function OncallPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
+function OncallPage({ theme, layout, openAgent }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useOncall();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -240,16 +248,14 @@ function OncallPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPage
 
   function renderAgentButton(job: OncallJobView) {
     const id = job?.fix?.agentId ?? job?.agentId;
-    if (!id || !openAgent) return null;
-    const open = openAgentIds?.includes(id) ?? false;
-    return <Button theme={theme} label={open ? "Close agent" : job?.fix ? "Open fix agent" : "Open agent"} onPress={() => openAgent(id)} />;
+    if (!id) return null;
+    return <AgentOpenButton theme={theme} agentId={id} label={job?.fix ? "Open fix agent" : "Open agent"} />;
   }
 
   function renderReproButton(job: OncallJobView) {
     const id = job?.repro?.agentId;
-    if (!id || !openAgent) return null;
-    const open = openAgentIds?.includes(id) ?? false;
-    return <Button theme={theme} label={open ? "Close agent" : "Open repro agent"} onPress={() => openAgent(id)} />;
+    if (!id) return null;
+    return <AgentOpenButton theme={theme} agentId={id} label="Open repro agent" />;
   }
 
   /** Triage recommendation, shown first on the card: the one action to take. */

@@ -1,4 +1,4 @@
-import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
@@ -37,18 +37,26 @@ interface Row {
   babysat?: BabysatItem;
 }
 
-/** The My PRs page as a full-page screen. "Open agent" navigates to the babysitter. */
+/** The My PRs page as a full-page screen. "Open agent" arranges the workspace with the page beside the chat. */
 export function MyPrsScreen({ theme, layout, navigation }: PluginScreenProps) {
-  return <MyPrsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+  return (
+    <AgentOpenProvider navigation={navigation} pagePanelId="my-prs">
+      <MyPrsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />
+    </AgentOpenProvider>
+  );
 }
 
-/** The My PRs page as a workspace panel: "Open agent" splits an agent chat pane beside it. */
+/** The My PRs page as a workspace panel: "Open agent" toggles an agent chat pane beside it. */
 export function MyPrsPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const panes = useAgentPanes(workspaceId, tab.id);
-  return <MyPrsPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+  return (
+    <AgentOpenProvider panes={panes}>
+      <MyPrsPage theme={theme} layout={layout} openAgent={panes.toggle} />
+    </AgentOpenProvider>
+  );
 }
 
-function MyPrsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
+function MyPrsPage({ theme, layout, openAgent }: OrchestratorPageProps) {
   const reviews = useReviews();
   const candidates = useCandidates();
   const startCall = useRpc(babysitStartRpc);
@@ -198,21 +206,17 @@ function MyPrsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageP
       {candidates.error ? <Text style={{ color: theme.colors.statusDanger }}>{(candidates.error as Error).message}</Text> : null}
       {!loading && rows.length === 0 ? <Text style={muted}>You have no open PRs.</Text> : null}
 
-      {rows.map((row) => {
-        const agentId = row.babysat?.agentId ?? row.candidate?.babysitterId;
-        return (
-          <PrCard
-            key={row.url}
-            row={row}
-            theme={theme}
-            compact={layout.compact}
-            starting={starting === row.url}
-            onBabysit={() => void babysit(row.url)}
-            onOpenAgent={openAgent && agentId ? () => openAgent(agentId) : undefined}
-            paneOpen={!!agentId && (openAgentIds?.includes(agentId) ?? false)}
-          />
-        );
-      })}
+      {rows.map((row) => (
+        <PrCard
+          key={row.url}
+          row={row}
+          theme={theme}
+          compact={layout.compact}
+          starting={starting === row.url}
+          onBabysit={() => void babysit(row.url)}
+          agentId={row.babysat?.agentId ?? row.candidate?.babysitterId ?? undefined}
+        />
+      ))}
     </ScrollView>
   );
 }
@@ -223,9 +227,8 @@ function PrCard(props: {
   compact: boolean;
   starting: boolean;
   onBabysit: () => void;
-  onOpenAgent?: () => void;
-  /** The agent's chat pane is open beside the page, so the button closes it. */
-  paneOpen?: boolean;
+  /** The PR's babysitter agent, when it has one. */
+  agentId?: string;
 }) {
   const { row, theme } = props;
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
@@ -270,8 +273,8 @@ function PrCard(props: {
         <Chip label={chip.label} color={chip.color} theme={theme} />
       </View>
       <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-        {props.onOpenAgent ? (
-          <Button theme={theme} primary label={props.paneOpen ? "Close agent" : "Open agent"} onPress={props.onOpenAgent} />
+        {props.agentId ? (
+          <AgentOpenButton theme={theme} primary agentId={props.agentId} label="Open agent" />
         ) : !blocked ? (
           <Button theme={theme} primary label={props.starting ? "Starting…" : "Babysit"} onPress={props.onBabysit} />
         ) : null}

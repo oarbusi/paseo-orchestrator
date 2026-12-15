@@ -1,4 +1,4 @@
-import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { useFeature } from "./settings";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl, useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -87,18 +87,26 @@ interface Form {
 
 const EMPTY_FORM: Form = { title: "", type: "tech-design", audience: "", length: "short", thinking: "", sources: "", existingDoc: "" };
 
-/** The docs page as a full-page screen. "Writer session" navigates to the writer agent. */
+/** The docs page as a full-page screen. "Writer session" arranges the workspace with the page beside the chat. */
 export function DocsScreen({ theme, layout, navigation }: PluginScreenProps) {
-  return <DocsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+  return (
+    <AgentOpenProvider navigation={navigation} pagePanelId="docs">
+      <DocsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />
+    </AgentOpenProvider>
+  );
 }
 
-/** The docs page as a workspace panel: "Writer session" splits the writer's chat pane beside it. */
+/** The docs page as a workspace panel: "Writer session" toggles the writer's chat pane beside it. */
 export function DocsPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const panes = useAgentPanes(workspaceId, tab.id);
-  return <DocsPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+  return (
+    <AgentOpenProvider panes={panes}>
+      <DocsPage theme={theme} layout={layout} openAgent={panes.toggle} />
+    </AgentOpenProvider>
+  );
 }
 
-function DocsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
+function DocsPage({ theme, layout }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useDocs();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -432,13 +440,7 @@ function DocsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPagePr
             {d.google ? <Button theme={theme} label="Process comments" onPress={() => void act(() => commentsCall({ slug: d.slug }))} /> : null}
             {d.google ? <Button theme={theme} label="Pull from Google Doc" onPress={() => void act(() => pullCall({ slug: d.slug }))} /> : null}
             {d.stage === "ready" && !d.google ? <Button theme={theme} label="Run review again" onPress={() => void act(() => resumeCall({ slug: d.slug }))} /> : null}
-            {d.writerId && openAgent ? (
-              <Button
-                theme={theme}
-                label={openAgentIds?.includes(d.writerId) ? "Close agent" : "Writer session"}
-                onPress={() => openAgent(d.writerId!)}
-              />
-            ) : null}
+            {d.writerId ? <AgentOpenButton theme={theme} agentId={d.writerId} label="Writer session" /> : null}
             <Button theme={theme} label="Folder" onPress={() => void openExternalUrl(`file://${d.dir}`)} />
           </View>
         </View>

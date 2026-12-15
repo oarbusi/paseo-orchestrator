@@ -1,4 +1,5 @@
-import { screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
+import { Button, Chip } from "./widgets";
 import { useFeature } from "./settings";
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -57,32 +58,7 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
   }
 }
 
-export function Chip({ label, color, theme }: { label: string; color: string; theme: PluginTheme }) {
-  return (
-    <View style={{ borderWidth: 1, borderColor: color, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, flexShrink: 0, alignSelf: "flex-start" }}>
-      <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{label}</Text>
-    </View>
-  );
-}
-
-export function Button({ label, onPress, theme, primary }: { label: string; onPress: () => void; theme: PluginTheme; primary?: boolean }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={{
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 8,
-        alignSelf: "flex-start",
-        backgroundColor: primary ? theme.colors.accent : theme.colors.surface2,
-      }}
-    >
-      <Text style={{ color: primary ? theme.colors.accentForeground : theme.colors.foreground, fontSize: 13 }}>{label}</Text>
-    </Pressable>
-  );
-}
+export { Button, Chip } from "./widgets";
 
 type Filter = "new" | "open" | "all";
 
@@ -217,18 +193,26 @@ function comparePriority(a: ReviewItem, b: ReviewItem): number {
   return tier(a) - tier(b) || severityRank(a) - severityRank(b) || b.at.localeCompare(a.at);
 }
 
-/** The PR reviews page as a full-page screen. "Open review" navigates to the agent. */
+/** The PR reviews page as a full-page screen. "Open review" arranges the agent's workspace with the review pane beside the chat. */
 export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) {
-  return <ReviewsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />;
+  return (
+    <AgentOpenProvider navigation={navigation} pagePanelId="reviews">
+      <ReviewsPage theme={theme} layout={layout} openAgent={screenOpenAgent(navigation)} />
+    </AgentOpenProvider>
+  );
 }
 
-/** The PR reviews page as a workspace panel: "Open review" splits an agent chat pane beside it. */
+/** The PR reviews page as a workspace panel: "Open review" toggles an agent chat pane beside it. */
 export function ReviewsPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const panes = useAgentPanes(workspaceId, tab.id);
-  return <ReviewsPage theme={theme} layout={layout} openAgent={panes.toggle} openAgentIds={panes.openIds} />;
+  return (
+    <AgentOpenProvider panes={panes}>
+      <ReviewsPage theme={theme} layout={layout} openAgent={panes.toggle} />
+    </AgentOpenProvider>
+  );
 }
 
-function ReviewsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPageProps) {
+function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
   const { data, isLoading, error, refetch, isFetching } = useReviews();
   const queryClient = useQueryClient();
   const markSeenCall = useRpc(markSeenRpc);
@@ -303,11 +287,6 @@ function ReviewsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPag
       setStartingKey(null);
       await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
     }
-  }
-
-  function openReview(item: ReviewItem) {
-    if (openAgent) openAgent(item.agentId);
-    if (!item.seen) markSeen.mutate({ keys: [item.key], seen: true });
   }
 
   async function checkNow() {
@@ -469,14 +448,17 @@ function ReviewsPage({ theme, layout, openAgent, openAgentIds }: OrchestratorPag
                   />
                   <Button theme={theme} label="Review diff only" onPress={() => void startPending(item, "diff-only")} />
                 </>
-              ) : openAgent ? (
-                <Button
+              ) : (
+                <AgentOpenButton
                   theme={theme}
                   primary
-                  label={openAgentIds?.includes(item.agentId) ? "Close agent" : "Open review"}
-                  onPress={() => openReview(item)}
+                  agentId={item.agentId}
+                  label="Open review"
+                  onOpen={() => {
+                    if (!item.seen) markSeen.mutate({ keys: [item.key], seen: true });
+                  }}
                 />
-              ) : null}
+              )}
               {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
                 <>
                   {item.newCommits ? (
