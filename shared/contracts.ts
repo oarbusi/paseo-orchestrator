@@ -29,6 +29,8 @@ export const reviewItemSchema = z.object({
   reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo", "awaiting-input"]),
   suggestedAction: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]).nullable(),
   summary: z.string().nullable(),
+  /** Finding counts from the reviewer's FINDINGS line (null on older reviews). */
+  findings: z.object({ blocker: z.number(), major: z.number(), minor: z.number(), question: z.number() }).nullable(),
   prState: z.enum(["OPEN", "MERGED", "CLOSED", "UNKNOWN"]),
   /** Open PR that is (back) in draft. */
   isDraft: z.boolean(),
@@ -115,6 +117,13 @@ export const babysitCandidatesRpc = defineRpc({
 export const startPendingReviewRpc = defineRpc({
   name: "orchestrator.reviews.start-pending",
   input: z.object({ key: z.string(), mode: z.enum(["add-repo", "diff-only", "start"]), notes: z.string().optional() }),
+  output: z.object({ started: z.boolean(), message: z.string() }),
+});
+
+/** Force a fresh review of a tracked PR at its current head ("Re-review" button on the PR card). */
+export const reReviewRpc = defineRpc({
+  name: "orchestrator.reviews.rereview",
+  input: z.object({ key: z.string() }),
   output: z.object({ started: z.boolean(), message: z.string() }),
 });
 

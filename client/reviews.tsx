@@ -6,7 +6,7 @@ import { SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { draftReviewRpc, hideReviewsRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
+import { draftReviewRpc, hideReviewsRpc, reReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, type BabysatItem, type ReviewItem } from "../shared/contracts";
 
 const QUERY_KEY = ["orchestrator", "reviews"];
 /** GitHub's merged-PR purple; readable on both light and dark surfaces. */
@@ -120,6 +120,29 @@ function statusChips(
   return [mine ?? suggestion];
 }
 
+/** Non-zero finding counts next to the verdict, so many cards scan at a glance. */
+function findingChips(item: ReviewItem, theme: PluginTheme): Array<{ label: string; color: string }> {
+  if (!item.findings || item.reviewState === "reviewing") return [];
+  const chips: Array<{ label: string; color: string }> = [];
+  for (const [severity, color] of [
+    ["blocker", theme.colors.statusDanger],
+    ["major", theme.colors.statusWarning],
+    ["minor", theme.colors.foregroundMuted],
+    ["question", theme.colors.foregroundMuted],
+  ] as const) {
+    const count = item.findings[severity];
+    if (count > 0) chips.push({ label: `${count} ${severity}`, color });
+  }
+  return chips;
+}
+
+/** First sentence of the review summary, so a wall of text can't bury the next PR. */
+function shortSummary(summary: string): string {
+  const sentence = summary.match(/^.*?[.!?:](?:\s|$)/s)?.[0] ?? summary;
+  const text = sentence.trim() || summary;
+  return text.length > 200 ? `${text.slice(0, 197)}…` : text;
+}
+
 export function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; color: string } {
   if (item.state !== "OPEN") return { label: item.state.toLowerCase(), color: theme.colors.foregroundMuted };
   if (item.ciLimitReached) return { label: "CI limit: needs you", color: theme.colors.statusDanger };
@@ -141,6 +164,7 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
   const markSeenCall = useRpc(markSeenRpc);
   const pollNow = useRpc(pollNowRpc);
   const draftCall = useRpc(draftReviewRpc);
+  const reReviewCall = useRpc(reReviewRpc);
   const startPendingCall = useRpc(startPendingReviewRpc);
   const [startingKey, setStartingKey] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -190,6 +214,19 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
     const result = await draftCall({ key: item.key });
     toast.show(result.message, { variant: result.started ? "info" : "warning" });
     await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+  }
+
+  async function reReview(item: ReviewItem) {
+    setStartingKey(item.key);
+    try {
+      const result = await reReviewCall({ key: item.key });
+      toast.show(result.message, { variant: result.started ? "success" : "warning" });
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setStartingKey(null);
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    }
   }
 
   function openReview(item: ReviewItem) {
@@ -287,9 +324,12 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 {chips.map((c) => (
                   <Chip key={c.label} label={c.label} color={c.color} theme={theme} />
                 ))}
+                {findingChips(item, theme).map((c) => (
+                  <Chip key={`f-${c.label}`} label={c.label} color={c.color} theme={theme} />
+                ))}
               </View>
             </View>
-            {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{item.summary}</Text> : null}
+            {item.summary ? <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{shortSummary(item.summary)}</Text> : null}
             {item.reviewState === "awaiting-input" ? (
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>
@@ -351,6 +391,9 @@ export function ReviewsScreen({ theme, layout, navigation }: PluginScreenProps) 
                 </>
               ) : navigation ? (
                 <Button theme={theme} primary label="Open review" onPress={() => openReview(item)} />
+              ) : null}
+              {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
+                <Button theme={theme} label={startingKey === item.key ? "Starting…" : "Re-review"} onPress={() => void reReview(item)} />
               ) : null}
               <Button theme={theme} label="GitHub" onPress={() => void openExternalUrl(item.url)} />
               {item.prState === "OPEN" && (item.reviewState === "done" || item.reviewState === "archived") && item.draft?.state !== "drafting" ? (

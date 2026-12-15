@@ -89,8 +89,10 @@ ${input.body.trim() || "(empty)"}
 
 Reply with:
 1. A two to three sentence summary of what the PR does and whether the approach is sound.
-2. Numbered findings, each with severity (blocker | major | minor | question), \`file:line\`, the problem, and a suggested comment the user could post.
-3. The last line exactly \`SUGGESTED ACTION: APPROVE\`, \`SUGGESTED ACTION: REQUEST_CHANGES\` or \`SUGGESTED ACTION: COMMENT\`.
+2. A pre-mortem: one short paragraph on the most plausible way this change causes a production incident after merge ("No plausible incident path." if there is none). A missed incident costs far more than a missed improvement; judge severities and the suggested action against it.
+3. Numbered findings you would actually post as GitHub review comments. Each: severity (blocker | major | minor | question), \`file:line\`, the problem, and a suggested comment the user could post. A blocker or major must plausibly cause an outage, wrong data or state, a security gap, a failed deploy, runaway cost, or a broken upgrade path on a common path. Style, wording, hypotheticals without a concrete failure path, and anything you would not post are not findings — drop them, or fold several into one final "Non-findings (no action needed)" line. An empty list is a valid and common outcome.
+4. A counts line exactly \`FINDINGS: 0 blocker, 0 major, 0 minor, 0 question\` with the real numbers.
+5. The last line exactly \`SUGGESTED ACTION: APPROVE\`, \`SUGGESTED ACTION: REQUEST_CHANGES\` or \`SUGGESTED ACTION: COMMENT\`.
 
 ${diff}`;
 }
@@ -149,7 +151,7 @@ ${scope} ${input.localCheckout ? "Your working directory is updated to the new h
 ${input.previous ? `\nPrevious review: ${input.previous}\n` : ""}
 Focus on whether earlier findings were addressed and on problems the new commits introduce. Never post to GitHub.
 
-Reply in the same format as before: a short summary, numbered findings (severity, \`file:line\`, problem, suggested comment), and the last line exactly \`SUGGESTED ACTION: APPROVE\`, \`SUGGESTED ACTION: REQUEST_CHANGES\` or \`SUGGESTED ACTION: COMMENT\`.
+Reply in the same format as before: a short summary, a pre-mortem, numbered findings (severity, \`file:line\`, problem, suggested comment), a \`FINDINGS: 0 blocker, 0 major, 0 minor, 0 question\` counts line, and the last line exactly \`SUGGESTED ACTION: APPROVE\`, \`SUGGESTED ACTION: REQUEST_CHANGES\` or \`SUGGESTED ACTION: COMMENT\`.
 
 ${diff}`;
 }

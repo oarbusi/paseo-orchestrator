@@ -11,6 +11,8 @@ export interface ReviewedEntry {
   /** Parsed from the reviewer's final message once it finishes. */
   suggestedAction?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   summary?: string;
+  /** Finding counts parsed from the reviewer's FINDINGS line. */
+  findings?: { blocker: number; major: number; minor: number; question: number };
   seenAt?: string;
   /** Set while no reviewer was started because the repo is not a Paseo project; agentId is "". */
   /**

@@ -137,7 +137,8 @@ async function startReReview(
   newSha: string,
 ): Promise<boolean> {
   const repo = pr.repository.nameWithOwner;
-  const incremental = entry.headSha ? await compareDiff(repo, entry.headSha, newSha) : null;
+  // Same head (manual "Re-review" with no new commits): a full diff re-review, not an empty one.
+  const incremental = entry.headSha && entry.headSha !== newSha ? await compareDiff(repo, entry.headSha, newSha) : null;
   const diff = incremental ?? (await prDiff(pr.url));
   const truncated = diff.length > MAX_DIFF_CHARS;
   const round = (entry.reviewCount ?? 1) + 1;
@@ -375,4 +376,27 @@ export function startPoller(): () => void {
     clearTimeout(first);
     clearInterval(interval);
   };
+}
+
+/** RPC: force a re-review of a tracked PR at its current head ("Re-review" on the PR card). */
+export async function reReviewNow(paseo: PaseoApi, key: string): Promise<{ started: boolean; message: string }> {
+  if (!feature("prReviews")) return { started: false, message: "PR reviews are turned off in the plugin settings." };
+  const entry = (await loadState()).reviewed[key];
+  if (!entry) return { started: false, message: "This PR is not tracked by the reviews page." };
+  if (entry.pending) return { started: false, message: "This PR has not been reviewed yet; use Start review." };
+  const [repo, num] = key.split("#");
+  const pr: SearchResult = {
+    number: Number(num),
+    title: entry.title ?? key,
+    url: entry.url ?? `https://github.com/${repo}/pull/${num}`,
+    isDraft: false,
+    author: { login: entry.author ?? "unknown" },
+    repository: { nameWithOwner: repo },
+  };
+  const status = await prStatus({ url: pr.url });
+  if (!status) return { started: false, message: "Could not fetch the PR status from GitHub." };
+  const started = await startReReview(paseo, key, entry, pr, status.headSha);
+  return started
+    ? { started: true, message: "Re-review started." }
+    : { started: false, message: "The reviewer is still running; try again when it finishes." };
 }

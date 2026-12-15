@@ -72,13 +72,22 @@ async function reviewText(paseo: PaseoApi, agentId: string): Promise<string | nu
 }
 
 const ACTION_RE = /SUGGESTED ACTION:\s*\**\s*(APPROVE|REQUEST_CHANGES|COMMENT)/i;
+const FINDINGS_RE = /FINDINGS:\s*(\d+)\s*blocker\s*,\s*(\d+)\s*major\s*,\s*(\d+)\s*minor\s*,\s*(\d+)\s*question/i;
+
+/** Counts from the reviewer's `FINDINGS: 0 blocker, 0 major, 0 minor, 0 question` line. */
+function parseFindings(text: string): ReviewedEntry["findings"] | undefined {
+  const match = FINDINGS_RE.exec(text);
+  if (!match) return undefined;
+  const [blocker, major, minor, question] = match.slice(1).map(Number);
+  return { blocker, major, minor, question };
+}
 
 /** First prose of the review: the summary the prompt asks for before the findings. */
 function extractSummary(text: string): string | null {
   const lines = text
     .split("\n")
     .map((l) => l.trim())
-    .filter((l) => l && !/^#+\s/.test(l) && !/SUGGESTED ACTION:/i.test(l));
+    .filter((l) => l && !/^#+\s/.test(l) && !/SUGGESTED ACTION:/i.test(l) && !/^FINDINGS?:/i.test(l));
   const clean = (l: string) =>
     l.replace(/^\d[.)]\s*/, "").replace(/^\*{0,2}summary[.:]?\*{0,2}[.:]?\s*/i, "").trim();
   // Prefer the line labeled "Summary" (or the line after a bare "Summary" label).
@@ -151,7 +160,9 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
           if (action) {
             entry.suggestedAction = action;
             entry.summary = extractSummary(text!) ?? undefined;
-            update(key, { suggestedAction: action, summary: entry.summary });
+            const findings = parseFindings(text!);
+            if (findings) entry.findings = findings;
+            update(key, { suggestedAction: action, summary: entry.summary, findings: entry.findings });
           }
         } catch {
           // Timeline unavailable; try again next refresh.
@@ -171,6 +182,7 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
         reviewState,
         suggestedAction: entry.suggestedAction ?? null,
         summary: entry.summary ?? null,
+        findings: entry.findings ?? null,
         prState: info.state,
         // The author may convert a PR back to draft after it was reviewed.
         isDraft: info.state === "OPEN" && Boolean(info.isDraft),

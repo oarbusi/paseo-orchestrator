@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { pollOnce, startPendingReview, startPoller } from "./server/poller";
+import { pollOnce, reReviewNow, startPendingReview, startPoller } from "./server/poller";
 import { registerReviewLoop, reviewNow } from "./server/review-loop";
 import { getPaseo, setPaseo } from "./server/runtime";
 import { feature, initSettings } from "./server/settings";
@@ -8,7 +8,7 @@ import { WATCH_INTERVAL_MS } from "./server/config";
 import { ensureScripts } from "./server/scripts";
 import { registerJiraMcpHooks } from "./server/jira-mcp";
 import { listReviews, markSeen, setHidden } from "./server/reviews";
-import { nonEpicHideRpc, nonEpicRetriageRpc, nonEpicStartRpc, nonEpicTriageRpc, nonEpicViewRpc, hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
+import { nonEpicHideRpc, nonEpicRetriageRpc, nonEpicStartRpc, nonEpicTriageRpc, nonEpicViewRpc, hideReviewsRpc, babysitCandidatesRpc, babysitStartRpc, draftReviewRpc, reReviewRpc, startPendingReviewRpc, listReviewsRpc, markSeenRpc, pollNowRpc, reviewNowRpc } from "./shared/contracts";
 import { startDraft } from "./server/drafts";
 import { nonEpicView, retriage, runTriage, setTicketHidden, startTicket } from "./server/nonepic";
 import { registerNonEpicHooks } from "./server/nonepic-hooks";
@@ -72,6 +72,7 @@ export default function contribute(server: PluginServerContext) {
     setPaseo(paseo);
     return startDraft(paseo, key);
   });
+  server.handle(reReviewRpc, ({ key }, { paseo }) => reReviewNow(paseo, key));
 
   server.handle(nonEpicViewRpc, (_input, { paseo }) => {
     setPaseo(paseo);
