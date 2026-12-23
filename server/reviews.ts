@@ -135,8 +135,8 @@ export async function listReviews(paseo: PaseoApi): Promise<RpcOutput<typeof lis
       let reviewState: ReviewItem["reviewState"] = "missing";
       let workspaceId: string | null = null;
       let localClone = false;
-      if (entry.pending === "awaiting-input") {
-        reviewState = "awaiting-input";
+      if (entry.pending === "awaiting-input" || entry.pending === "not-started") {
+        reviewState = entry.pending;
       } else if (entry.pending) {
         reviewState = "not-in-paseo";
         localClone = (await findLocalClone(repo)) !== null;

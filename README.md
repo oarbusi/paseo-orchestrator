@@ -102,8 +102,9 @@ The plugin reads your own git credentials when Paseo clones it. Update later wit
 | Setting | Default | Notes |
 |---|---|---|
 | PR reviews | on | |
+| Start PR reviews automatically | on | Off: requested PRs are listed first and wait for **Start review**; re-reviews wait for a click too. Also a button on the PR reviews page. |
 | Review loop | **off** | Opt in when you want implementers reviewed and babysat automatically. |
-| Loop for sessions I start with the Implementer profile | **off** | Off: only plugin-started agents (or ones labeled `role=implementer`) join the loop. |
+| Loop for sessions I start with the Implementer profile | **off** | They join once they change something, and never on a PR someone else opened. Off: only plugin-started agents (or ones labeled `role=implementer`) join the loop. |
 | Non-epic page | on | Acts only when you press Triage or Start. |
 | On-call page | on | Runs only while you mark yourself on call. |
 | Docs page | on | Acts only when you start a doc or press a button. |

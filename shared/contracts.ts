@@ -26,7 +26,7 @@ export const reviewItemSchema = z.object({
   agentId: z.string(),
   workspaceId: z.string().nullable(),
   /** "reviewing" while the reviewer runs, "done" when finished, "archived", or "missing". */
-  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo", "awaiting-input"]),
+  reviewState: z.enum(["reviewing", "done", "needs-attention", "archived", "missing", "not-in-paseo", "awaiting-input", "not-started"]),
   suggestedAction: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]).nullable(),
   summary: z.string().nullable(),
   /** Finding counts from the reviewer's FINDINGS line (null on older reviews). */

@@ -1,6 +1,6 @@
 import { AgentOpenButton, AgentOpenProvider, screenOpenAgent, useAgentPanes, type OrchestratorPageProps } from "./agent-pane";
 import { Button, Chip, IconButton } from "./widgets";
-import { useFeature } from "./settings";
+import { useAutoReview, useFeature } from "./settings";
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
@@ -45,6 +45,8 @@ function verdict(item: ReviewItem, theme: PluginTheme): { label: string; color: 
       return { label: "Repo not in Paseo", color: theme.colors.statusWarning };
     case "awaiting-input":
       return { label: "Needs your input", color: theme.colors.statusWarning };
+    case "not-started":
+      return { label: "Not reviewed", color: theme.colors.accent };
   }
   switch (item.suggestedAction) {
     case "APPROVE":
@@ -100,7 +102,7 @@ function statusChips(
   if (item.prState === "MERGED") return [{ label: "Merged", color: MERGED_PURPLE }, ...(mine ? [mine] : [])];
   if (item.prState === "CLOSED") return [{ label: "Closed", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
   if (item.isDraft) return [{ label: "Draft", color: theme.colors.foregroundMuted }, ...(mine ? [mine] : [])];
-  const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState);
+  const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input", "not-started"].includes(item.reviewState);
   if (inProgress) return [suggestion];
   return [mine ?? suggestion];
 }
@@ -176,14 +178,14 @@ export function ciChip(item: BabysatItem, theme: PluginTheme): { label: string; 
 
 /**
  * Priority tiers: what needs the user first, not what was reviewed last.
- * 0 stuck (needs you) · 1 waiting to start · 2 stale review (new commits) · 3 unread verdict ·
+ * 0 not reviewed, waiting for you to start · 1 stuck (needs you) · 2 stale review (new commits) · 3 unread verdict ·
  * 4 open, nothing to do · 5 draft · 6 merged/closed.
  */
 function tier(item: ReviewItem): number {
   if (item.prState !== "OPEN") return 6;
-  if (item.reviewState === "needs-attention" || item.reviewState === "awaiting-input") return 0;
-  if (item.reviewState === "not-in-paseo") return 1;
   if (item.isDraft) return 5;
+  if (["not-started", "not-in-paseo", "awaiting-input"].includes(item.reviewState)) return 0;
+  if (item.reviewState === "needs-attention") return 1;
   if (item.newCommits) return 2;
   if (!item.seen) return 3;
   return 4;
@@ -276,6 +278,14 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
   const [showOlder, setShowOlder] = useState(false);
+  const autoReview = useAutoReview();
+
+  async function toggleAutoReview() {
+    const on = !autoReview.on;
+    if (await autoReview.set(on)) {
+      toast.show(on ? "Requested PRs are reviewed automatically again." : "Automatic reviews are off. New requests are listed first; press Start review on the ones you want.", { variant: "success" });
+    } else toast.error("Could not save the setting.");
+  }
 
   // One list, most needing-you first. Hidden cards and PRs closed more than N days ago stay out
   // unless "Show older" is on.
@@ -320,8 +330,8 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
   /** The secondary actions for one card, shown in the overflow modal behind "…". */
   function overflowRows(item: ReviewItem): Array<{ icon: string; label: string; onPress: () => void }> {
     const rows: Array<{ icon: string; label: string; onPress: () => void }> = [];
-    const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState);
-    if (item.reviewState === "not-in-paseo") {
+    const inProgress = ["reviewing", "needs-attention", "not-in-paseo", "awaiting-input", "not-started"].includes(item.reviewState);
+    if (item.reviewState === "not-in-paseo" || item.reviewState === "not-started") {
       rows.push({ icon: "FileText", label: "Review diff only", onPress: () => void startPending(item, "diff-only") });
     }
     if (item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !inProgress) {
@@ -364,6 +374,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
               onPress={() => hide.mutate({ keys: closedVisible.map((i) => i.key), hidden: true })}
             />
           ) : null}
+          {autoReview.ready ? <Button theme={theme} label={autoReview.on ? "Stop auto-reviewing" : "Resume auto-reviewing"} onPress={() => void toggleAutoReview()} /> : null}
           <Button theme={theme} label={isFetching ? "Refreshing…" : "Refresh"} onPress={() => void refetch()} />
           <Button theme={theme} label="Check GitHub now" onPress={() => void checkNow()} />
         </View>
@@ -401,7 +412,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
                 </Text>
                 <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{item.title}</Text>
                 <Text style={muted}>
-                  by @{item.author} · {item.reviewCount > 1 ? `re-reviewed (${item.reviewCount})` : "reviewed"} {timeAgo(item.at)}
+                  by @{item.author} · {item.reviewCount > 1 ? `re-reviewed (${item.reviewCount})` : item.reviewCount === 0 ? "listed" : "reviewed"} {timeAgo(item.at)}
                 </Text>
               </View>
               <View style={{ gap: 4, alignItems: "flex-end" }}>
@@ -464,7 +475,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
               </Text>
             ) : null}
             <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-              {item.reviewState === "awaiting-input" ? (
+              {item.reviewState === "awaiting-input" || item.reviewState === "not-started" ? (
                 <Button
                   theme={theme}
                   primary
@@ -490,7 +501,7 @@ function ReviewsPage({ theme, layout }: OrchestratorPageProps) {
                 />
               )}
               <IconButton icon="ExternalLink" label="Open on GitHub" theme={theme} onPress={() => void openExternalUrl(item.url)} />
-              {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input"].includes(item.reviewState) ? (
+              {item.prState === "OPEN" && !item.isDraft && item.reviewCount > 0 && !["reviewing", "needs-attention", "not-in-paseo", "awaiting-input", "not-started"].includes(item.reviewState) ? (
                 <IconButton
                   icon="RefreshCw"
                   label="Re-review"

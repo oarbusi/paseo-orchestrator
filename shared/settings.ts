@@ -11,6 +11,8 @@ export const orchestratorSettings = defineSettings({
       .object({
         /** Review PRs where you are a requested reviewer (poller, re-reviews, cleanup). */
         prReviews: z.boolean().default(true),
+        /** Start those reviews (and re-reviews) automatically; off = list the PRs and wait for a click. */
+        autoReview: z.boolean().default(true),
         /** Implementer → automated reviewer → draft PR → babysitting. */
         reviewLoop: z.boolean().default(false),
         /** Treat sessions you start by hand with the Implementer profile as loop implementers. */

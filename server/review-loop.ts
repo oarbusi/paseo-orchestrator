@@ -13,6 +13,7 @@ import {
   loopReviewPrompt,
   reviewerInstructions,
 } from "./prompts";
+import { isOwnPr, prStatus } from "./github";
 import { setPaseo } from "./runtime";
 import { trackImplementerPr } from "./babysit";
 import { notify } from "./notify";
@@ -28,6 +29,23 @@ export interface ImplementerMeta {
   /** Reviewed before the PR even when the global review loop is off ("Plan first" tickets). */
   alwaysReview?: boolean;
   ticket?: string;
+  /** Started by hand with the Implementer profile: joins the loop only once it changes something. */
+  manual?: boolean;
+  /** Manual sessions: fingerprint of the work diff when the session opened ("" = no diff). */
+  baseline?: string;
+}
+
+/**
+ * A session started by hand may only be asking questions, often in a checkout that already differs
+ * from the base branch (someone's PR). Its diff is its own work only if it moved since the session
+ * opened and the branch is not another author's PR.
+ */
+async function hasOwnWork(cwd: string, meta: ImplementerMeta): Promise<boolean> {
+  if (!meta.manual) return true;
+  const diff = await collectWorkDiff(cwd);
+  if (!diff || diff.fingerprint === meta.baseline) return false;
+  const pr = await prStatus({ cwd });
+  return !pr || pr.state !== "OPEN" || (await isOwnPr(pr.url)) === true;
 }
 
 /** Whether this implementer goes through the automated reviewer. */
@@ -56,6 +74,11 @@ export function readMeta(metadata: Record<string, JsonValue> | null | undefined)
 export function toJson(meta: OrchestratorMeta): Record<string, JsonValue> {
   return { [META]: JSON.parse(JSON.stringify(meta)) as JsonValue };
 }
+
+/** Sessions started by hand are often just questions, so the protocol's commit/push authorization is conditional. */
+const MANUAL_SCOPE = `# When the protocol below applies
+
+The user started this session by hand. The protocol below, including its authorization to commit and push, applies only once the user asks you to change something. If they ask a question or say to take no action, only answer. If the checked-out branch belongs to a PR someone else opened (bots included), never commit, push or post on it unless the user explicitly asks for that in this session.`;
 
 /** Agents with an in-flight transition, so overlapping events don't double-trigger. */
 const busy = new Set<string>();
@@ -168,7 +191,8 @@ async function onReviewerDone(
   await implRef.setMetadata(
     toJson({ ...implMeta, stage, rounds: stage === "approved" ? 0 : implMeta.rounds }),
   );
-  await sendToAgent(paseo, meta.implementerId, message);
+  // Archived while the review ran: the user is done with it, and a message would wake it up.
+  if (!snapshot?.agent.archivedAt) await sendToAgent(paseo, meta.implementerId, message);
   await paseo.agents.ref(reviewer.id).archive();
   console.log(`[review-loop] implementer ${meta.implementerId} → ${stage}`);
 }
@@ -231,7 +255,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         (!profile.model || config.model === profile.model) &&
         (!profile.modeId || config.modeId === profile.modeId);
       if (!matches) return;
-      return { ...request, metadata: { ...request.metadata, ...toJson({ role: "implementer", stage: "implementing", rounds: 0 }) } };
+      return { ...request, metadata: { ...request.metadata, ...toJson({ role: "implementer", stage: "implementing", rounds: 0, manual: true }) } };
     }),
 
     // Labels set via create_agent (role=implementer|reviewer) become metadata; append role instructions.
@@ -245,9 +269,15 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
         metadata = { ...request.metadata, ...toJson(meta) };
       }
       if (!meta) return;
+      if (meta.role === "implementer" && meta.manual && meta.baseline === undefined) {
+        const diff = await collectWorkDiff(request.cwd).catch(() => null);
+        meta = { ...meta, baseline: diff?.fingerprint ?? "" };
+        metadata = { ...request.metadata, ...toJson(meta) };
+      }
       // Manual sessions in folders without a remote (e.g. the writing folders) get the review loop
       // but not the PR steps: nothing there can be pushed or opened as a PR.
-      const extra = meta.role === "implementer" ? implementerInstructions(loopOn(meta), await remoteConfigured(request.cwd)) : reviewerInstructions();
+      const protocol = meta.role === "implementer" ? implementerInstructions(loopOn(meta), await remoteConfigured(request.cwd)) : reviewerInstructions();
+      const extra = meta.role === "implementer" && meta.manual ? `${MANUAL_SCOPE}\n\n${protocol}` : protocol;
       return {
         ...request,
         appendSystemPrompt: [...(request.appendSystemPrompt ?? []), extra],
@@ -269,6 +299,7 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
           return;
         }
         if (event.outcome.kind !== "completed") return;
+        if (!(await hasOwnWork(event.agent.cwd, meta))) return;
         const stage = meta.stage ?? "implementing";
         if (stage === "approved") {
           await trackImplementerPr(paseo, event.agent);

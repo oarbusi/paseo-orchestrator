@@ -206,6 +206,25 @@ async function recordNotInPaseo(pr: SearchResult): Promise<void> {
   console.log(`[poller] ${key} waiting: ${repo} is not a Paseo project`);
 }
 
+/** Automatic reviews are off: list the PR and wait for the user to start its review. */
+async function recordNotStarted(pr: SearchResult): Promise<void> {
+  const key = `${pr.repository.nameWithOwner}#${pr.number}`;
+  await updateState((state) => {
+    state.reviewed[key] = {
+      headSha: null,
+      agentId: "",
+      pending: "not-started",
+      at: new Date().toISOString(),
+      title: pr.title,
+      author: pr.author.login,
+      url: pr.url,
+      reviewCount: 0,
+    };
+  });
+  await notify("Review requested", `${key}: ${pr.title}`, `not-started:${key}`);
+  console.log(`[poller] ${key} listed; automatic reviews are off`);
+}
+
 /** Bot PR where the user is requested personally: wait for the user's context before reviewing. */
 async function recordAwaitingInput(pr: SearchResult): Promise<void> {
   const key = `${pr.repository.nameWithOwner}#${pr.number}`;
@@ -297,10 +316,21 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
     let started = 0;
     let rereviewed = 0;
     let waiting = 0;
-    const fresh = human.filter((pr) => !state.reviewed[`${pr.repository.nameWithOwner}#${pr.number}`]);
-    for (const pr of fresh.slice(0, MAX_REVIEWS_PER_POLL)) {
+    const auto = feature("autoReview");
+    // PRs listed while automatic reviews were off are picked up once they are back on (unless hidden).
+    const fresh = human.filter((pr) => {
+      const entry = state.reviewed[`${pr.repository.nameWithOwner}#${pr.number}`];
+      return !entry || (auto && entry.pending === "not-started" && !entry.hiddenAt);
+    });
+    // The cap limits how many agents start at once; listing a PR starts none.
+    for (const pr of auto ? fresh.slice(0, MAX_REVIEWS_PER_POLL) : fresh) {
       try {
         const repo = pr.repository.nameWithOwner;
+        if (!auto) {
+          await recordNotStarted(pr);
+          waiting += 1;
+          continue;
+        }
         if (worktreesAllowed(repo) && !(await localRepoRoot(paseo, repo))) {
           await recordNotInPaseo(pr);
           waiting += 1;
@@ -334,8 +364,18 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
       console.error("[poller] direct requests:", error);
     }
 
-    // Still requested and new commits since the last review → re-review.
-    for (const pr of human) {
+    // Listed but no longer requested (a teammate took it): nothing left to review.
+    if (results.length < 100) {
+      const requested = new Set(results.map((pr) => `${pr.repository.nameWithOwner}#${pr.number}`));
+      await updateState((fresh) => {
+        for (const [key, entry] of Object.entries(fresh.reviewed)) {
+          if (entry.pending === "not-started" && !entry.cleanedAt && !requested.has(key)) delete fresh.reviewed[key];
+        }
+      });
+    }
+
+    // Still requested and new commits since the last review → re-review (by hand when automatic reviews are off).
+    for (const pr of auto ? human : []) {
       const key = `${pr.repository.nameWithOwner}#${pr.number}`;
       const entry = state.reviewed[key];
       if (!entry || entry.pending || fresh.includes(pr)) continue;
@@ -362,7 +402,7 @@ export async function pollOnce(paseoOverride?: PaseoApi): Promise<{ started: num
     const pruned = await pruneClosed(PRUNE_CLOSED_DAYS);
     if (pruned) console.log(`[poller] pruned ${pruned} entries closed more than ${PRUNE_CLOSED_DAYS} days ago`);
 
-    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting (repo not in Paseo), ${awaiting} bot PR(s) awaiting your input.`;
+    const message = `${results.length} requested, ${human.length} from people: ${started} new, ${rereviewed} re-reviewed, ${waiting} waiting for you to start, ${awaiting} bot PR(s) awaiting your input.`;
     console.log(`[poller] ${message}`);
     return { started: started + rereviewed, message };
   } catch (error) {

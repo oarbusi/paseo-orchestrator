@@ -2,7 +2,7 @@ import { profileName, worktreesAllowed } from "./settings";
 import type { PaseoApi } from "@getpaseo/client";
 import { MAX_CI_FIX_ATTEMPTS, META, CI_FAILURE_MAX_WAIT_MS, WAKE_DEBOUNCE_MS, WAKE_MAX_WAIT_MS } from "./config";
 import { run, tryRun } from "./exec";
-import { prStatus, unaddressedCount, unaddressedItems, viewerLogin, type PrStatus, type UnaddressedItem } from "./github";
+import { isOwnPr, prStatus, unaddressedCount, unaddressedItems, viewerLogin, type PrStatus, type UnaddressedItem } from "./github";
 import { notify } from "./notify";
 import { localRepoRoot } from "./projects";
 import { agentConfigFromProfile, findProfile } from "./profiles";
@@ -11,7 +11,15 @@ import { loadState, updateState, type BabysatEntry } from "./state";
 import { consultGuidance, judgmentReason } from "./consult";
 import { notifyNewDrafts } from "./replies";
 
+/** True only when Paseo confirms the agent was archived (an unreachable daemon is not an answer). */
+async function isArchived(paseo: PaseoApi, agentId: string): Promise<boolean> {
+  const snapshot = await paseo.agents.ref(agentId).refresh().catch(() => null);
+  return Boolean(snapshot?.agent.archivedAt);
+}
+
 async function sendQueued(paseo: PaseoApi, agentId: string, text: string): Promise<void> {
+  // Archiving a session means "stop": a message would bring it back to work.
+  if (await isArchived(paseo, agentId)) return;
   const ref = paseo.agents.ref(agentId);
   try {
     await ref.send(text, { activeTurnBehavior: "queue" });
@@ -34,6 +42,9 @@ export async function trackImplementerPr(
   const url = existing?.url ?? knownUrl;
   const status: PrStatus | null = url ? await prStatus({ url }) : await prStatus({ cwd: agent.cwd });
   if (!status) return existing ?? null;
+  // Babysitting pushes commits and posts replies, so it never starts on a PR someone else opened (a
+  // session may just be looking at one) or while the author is unknown.
+  if (!existing && (await isOwnPr(status.url)) !== true) return null;
   const items: UnaddressedItem[] | null = status.state === "OPEN" ? await unaddressedItems(status.url) : [];
   const unaddressed = items === null ? null : items.length;
 
@@ -195,6 +206,13 @@ export async function refreshBabysat(paseo: PaseoApi): Promise<void> {
   const { babysat } = await loadState();
   for (const entry of Object.values(babysat)) {
     if (entry.state !== "OPEN") continue;
+    if (await isArchived(paseo, entry.agentId)) {
+      await updateState((state) => {
+        delete state.babysat[entry.agentId];
+      });
+      console.log(`[babysit] stopped watching ${entry.url}: ${entry.agentId} is archived`);
+      continue;
+    }
     await trackImplementerPr(paseo, { id: entry.agentId, cwd: "", workspaceId: entry.workspaceId }).catch((error) =>
       console.error(`[babysit] ${entry.url}:`, error),
     );

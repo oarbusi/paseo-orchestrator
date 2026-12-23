@@ -9,11 +9,12 @@ type FeatureKey = keyof Values["features"];
 
 const FEATURES: Array<{ key: FeatureKey; label: string; hint: string }> = [
   { key: "prReviews", label: "PR reviews", hint: "Review PRs where you are a requested reviewer; re-review on new pushes; clean up when merged." },
+  { key: "autoReview", label: "Start PR reviews automatically", hint: "Off: requested PRs are listed first on the PR reviews page and nothing runs until you press Start review." },
   { key: "reviewLoop", label: "Review loop", hint: "Implementer agents are reviewed automatically before they open a draft PR, then babysat." },
   {
     key: "tagManualImplementerSessions",
     label: "Loop for sessions I start with the Implementer profile",
-    hint: "Off: only agents the plugin starts (or labeled role=implementer) join the loop.",
+    hint: "They join once they change something, never on a PR someone else opened. Off: only agents the plugin starts (or labeled role=implementer) join.",
   },
   { key: "nonEpic", label: "Non-epic page", hint: "Triage the Ready for Work queue and start tickets." },
   { key: "oncall", label: "On-call page", hint: "HELP queue, dashboard sections and one-click actions while you are on call." },
@@ -25,6 +26,17 @@ const FEATURES: Array<{ key: FeatureKey; label: string; hint: string }> = [
 export function useFeature(key: FeatureKey): boolean {
   const s = useSettings(orchestratorSettings);
   return s.status === "ready" ? s.values.features[key] : true;
+}
+
+/** The automatic-reviews switch, for the button on the PR reviews page. */
+export function useAutoReview(): { ready: boolean; on: boolean; set: (on: boolean) => Promise<boolean> } {
+  const s = useSettings(orchestratorSettings);
+  if (s.status !== "ready") return { ready: false, on: true, set: async () => false };
+  return {
+    ready: true,
+    on: s.values.features.autoReview,
+    set: async (on) => Boolean(await s.save({ ...s.values, features: { ...s.values.features, autoReview: on } }, s.revision)),
+  };
 }
 
 export function OrchestratorSettings({ theme }: PluginSurfaceProps) {

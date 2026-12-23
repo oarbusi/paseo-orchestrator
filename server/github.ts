@@ -88,6 +88,13 @@ export async function prStatus(target: { url: string } | { cwd: string }): Promi
   return toStatus(JSON.parse(out));
 }
 
+/** Whether the signed-in user opened this PR; null when GitHub could not be asked. */
+export async function isOwnPr(url: string): Promise<boolean | null> {
+  const author = (await tryRun("gh", ["pr", "view", url, "--json", "author", "--jq", ".author.login"]))?.trim();
+  const me = await viewerLogin().catch(() => null);
+  return author && me ? author === me : null;
+}
+
 export async function viewerLogin(): Promise<string> {
   return (await run("gh", ["api", "user", "--jq", ".login"])).trim();
 }
