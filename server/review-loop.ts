@@ -29,6 +29,11 @@ export interface ImplementerMeta {
   /** Reviewed before the PR even when the global review loop is off ("Plan first" tickets). */
   alwaysReview?: boolean;
   ticket?: string;
+  /**
+   * Set by an approval until the turn that handles it ends. That turn only commits and pushes, so its
+   * edits are not reviewed again: re-reviewing them made every approval start another round.
+   */
+  wrapUp?: boolean;
   /** Started by hand with the Implementer profile: joins the loop only once it changes something. */
   manual?: boolean;
   /** Manual sessions: fingerprint of the work diff when the session opened ("" = no diff). */
@@ -189,7 +194,7 @@ async function onReviewerDone(
   // An approval closes this change set: reset the round counter so later changes on the same
   // branch get a fresh review budget instead of being stuck at the round limit.
   await implRef.setMetadata(
-    toJson({ ...implMeta, stage, rounds: stage === "approved" ? 0 : implMeta.rounds }),
+    toJson({ ...implMeta, stage, rounds: stage === "approved" ? 0 : implMeta.rounds, wrapUp: stage === "approved" ? true : undefined }),
   );
   // Archived while the review ran: the user is done with it, and a message would wake it up.
   if (!snapshot?.agent.archivedAt) await sendToAgent(paseo, meta.implementerId, message);
@@ -298,7 +303,20 @@ export function registerReviewLoop(server: PluginServerContext): Array<() => voi
           await onReviewerDone(paseo, event.agent, meta, event.turnId, event.outcome.kind === "completed");
           return;
         }
-        if (event.outcome.kind !== "completed") return;
+        const wrappingUp = meta.stage === "approved" && meta.wrapUp === true;
+        if (event.outcome.kind !== "completed") {
+          // Interrupted: what follows is new work, so it must not pass as the wrap-up.
+          if (wrappingUp) await paseo.agents.ref(event.agent.id).setMetadata(toJson({ ...meta, wrapUp: undefined }));
+          return;
+        }
+        if (wrappingUp) {
+          const diff = await collectWorkDiff(event.agent.cwd);
+          await paseo.agents.ref(event.agent.id).setMetadata(
+            toJson({ ...meta, wrapUp: undefined, lastFingerprint: diff?.fingerprint ?? meta.lastFingerprint }),
+          );
+          await trackImplementerPr(paseo, event.agent);
+          return;
+        }
         if (!(await hasOwnWork(event.agent.cwd, meta))) return;
         const stage = meta.stage ?? "implementing";
         if (stage === "approved") {

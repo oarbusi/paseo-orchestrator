@@ -116,9 +116,11 @@ export function lgtmMessage(round: number, review: string, canPr = true): string
 4. End your turn. The orchestrator watches the PR and wakes you when there is something to do (do not call subscribe_change_request).`
     : `1. Commit with a message that follows the repository's conventions.
 2. End your turn. This folder has no remote, so there is nothing to push and no PR to open.`;
-  return `Automated review passed (round ${round}). Reviewer notes, minor items are optional:
+  return `Automated review passed (round ${round}). The code is approved as it is. Reviewer notes:
 
 ${review}
+
+Do not change code for these notes: this turn is not reviewed again. List the ones worth doing in your final message so the user can decide.
 
 Next:
 ${next}`;
